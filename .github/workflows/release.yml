@@ -1,0 +1,89 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag (e.g. v0.1.0) when manually publishing"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+          cache-dependency-path: |
+            mod/build.gradle
+            mod/gradle.properties
+            mod/settings.gradle
+
+      - name: Build & test Fabric Mod (MC 26.3)
+        working-directory: mod
+        run: |
+          chmod +x gradlew
+          ./gradlew test build --no-daemon --console=plain
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mcp/package-lock.json
+
+      - name: Build & test MCP Server
+        working-directory: mcp
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Package release assets
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp mod/build/libs/fusetick-*.jar release-assets/
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          fi
+          mkdir -p staging/fusetick-mcp
+          cp mcp/package.json mcp/package-lock.json staging/fusetick-mcp/
+          cp -r mcp/dist staging/fusetick-mcp/dist
+          cp README.md LICENSE staging/fusetick-mcp/
+          (cd staging && zip -r "../release-assets/fusetick-mcp-${TAG_NAME}.zip" fusetick-mcp)
+          ls -lh release-assets/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fusetick-build
+          path: |
+            mod/build/libs/fusetick-*.jar
+            mcp/dist/**
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.tag || github.ref_name }}
+          name: FuseTick ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
