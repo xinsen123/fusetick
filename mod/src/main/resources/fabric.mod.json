@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "fusetick",
+  "version": "${version}",
+  "name": "FuseTick",
+  "description": "AI-assisted redstone TNT cannon physics blackbox, salvo simulator, and local HTTP bridge for Fabric 26.3.",
+  "authors": [
+    "FuseTick Contributors"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.fusetick.FuseTickMod"
+    ],
+    "client": [
+      "dev.fusetick.client.FuseTickClientMod"
+    ]
+  },
+  "mixins": [
+    "fusetick.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": ">=0.165.0"
+  }
+}

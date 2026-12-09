@@ -1,0 +1,29 @@
+# Gradle & Java build artifacts
+mod/.gradle/
+mod/build/
+mod/out/
+mod/bin/
+mod/run/
+mod/logs/
+*.class
+*.jar
+!mod/gradle/wrapper/gradle-wrapper.jar
+
+# Node / TypeScript MCP artifacts
+mcp/node_modules/
+mcp/dist/
+
+# Local runtime state, secrets, logs & scratch work
+plans/
+scratch*/
+bridge.json
+*.log
+*.log.gz
+*.tmp
+
+# IDEs & OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
