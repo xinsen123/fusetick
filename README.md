@@ -1,8 +1,92 @@
 # FuseTick（引信刻）
 
-面向 **Minecraft 26.3（Fabric）** 红石炮与 TNT 实体物理的 AI 协同开发与调试工具链。
+面向 **Minecraft 26.3（Fabric）** 红石炮与 TNT 实体物理的轨迹黑匣子、3D 弹道可视化与 AI 协同调试工具。
 
-## 架构总览（两层解耦，便于分发与接入任意 Agent）
+- **普通红石炮玩家（无需 AI）**：只装单个 `.jar` 即可使用——支持成品炮无感自动抓拍、3D 弹道叠加对比、准星悬停双精度 HUD 读数、炮膛快照无损防炸膛，以及 Carpet 风格可点击状态卡片与配置持久化。
+- **AI 协同调试（可选）**：内置本地 `127.0.0.1` HTTP Bridge 与独立 TypeScript MCP Server，可接入 Antigravity、Claude Code、Cursor、Codex 等任意 MCP 客户端。
+
+---
+
+## 一、普通玩家使用指南（无需 AI / 无需 MCP）
+
+### 1. 安装方法
+
+- **前置环境**：Minecraft **26.3** + **Fabric Loader 0.20.1+** + **Fabric API 0.165.0+26.3** + **Java 25**（无需安装 Node.js 或任何 AI 组件）。
+- **安装步骤**：从 [GitHub Releases](https://github.com/xinsen123/fusetick/releases) 下载 `fusetick-<version>.jar`，放入 `.minecraft/mods/` 目录后启动游戏即可。
+
+### 2. 三分钟上手：成品红石炮自动录制与 3D 看轨
+
+1. **开启自动抓拍与自动渲染**（状态会自动保存到 `<游戏目录>/fusetick/config.json`，重进存档或重启游戏均保持生效）：
+   ```mcfunction
+   /fusetick trace auto on
+   /ftrender auto on
+   ```
+2. **正常拉杆开炮**：
+   - 炮口生成第一颗 TNT 时会自动起录，将相邻生成间隔 `< 80 GT` 的连续波次归为同一发，全部引爆（或超出 `600 GT` 上限）后自动保存为 `auto_<时间>-auto_shot.jsonl`（默认环形保留最近 10 发，不会误删手动录制）。
+   - 录制完成后，3D 视图会自动刷新渲染本次开炮轨迹，并按 TNT 出生 GT 自动分色。
+3. **准星悬停读数**：
+   - 将准星对准任意 3D 轨迹线或折点，准星旁会实时显示浮窗（以首个 TNT 生成刻为 `GT 0` 基准，展示相对 GT、坐标、动量/速度、引信与碰撞轴，且自动受不透明方块遮挡）。
+   - 输入 `/ftrender info` 可点击切换 `brief`（简略，保留整数或 2 位小数）与 `detail`（完整 6 位双精度 + 冲量 `dv` + 世界刻）。
+4. **多发弹道叠加对比**：
+   ```mcfunction
+   /ftrender switch <轨迹名1>
+   /ftrender add <轨迹名2>
+   /ftrender add <轨迹名3>
+   ```
+   - 加载 1 条轨迹时按**出生 GT 多色渲染**；叠加 2 条及以上时自动切换为**每条轨迹独占单色**（同时自动暂停 `auto` 防止被覆盖），便于对比落点分布与误差。
+   - 输入 `/ftrender status` 查看已加载列表，可直接点击每条轨迹旁的 `[×]` 移除或点 `[Clear All]` 清空。
+5. **防炸膛：炮膛快照保存与一键还原**：
+   ```mcfunction
+   /fusetick snapshot save cannon <x1> <y1> <z1> <x2> <y2> <z2>
+   /fusetick snapshot restore cannon
+   ```
+   - 完整记录方块状态与容器 NBT（含发射器内 TNT 弹药），炸膛后一键无损复原并清理残留 TNT。
+
+### 3. 交互式状态卡片与常用命令速查
+
+所有开关/模式类命令**不带参数直接执行**时，均会在聊天栏弹出 Carpet 风格状态卡片（展示说明、当前值、`(default)`/`(modified)` 标记及绿色可点击切换按钮），直接点击即可修改并持久化。
+
+#### 客户端 3D 渲染命令（`/ftrender`，支持完整 Tab 补全）
+
+| 命令 | 说明 |
+| --- | --- |
+| `/ftrender` / `/ftrender status` | 查看当前渲染设置（可点击切换）与已加载轨迹列表 |
+| `/ftrender switch <target> [tick\|axis]` | 切换渲染单条记录（支持 `latest`、预设名或文件名；自动暂停 `auto`） |
+| `/ftrender add <target>` | 叠加一条轨迹进行多发对比（2 条及以上自动单色区分） |
+| `/ftrender delete <loaded\|all>` | 移除指定已加载轨迹（剩 1 条时自动恢复出生 GT 多色） |
+| `/ftrender clear` | 清空当前渲染的全部 3D 轨迹 |
+| `/ftrender auto [on\|off]` | 无参查看状态卡；开启后自动追踪并刷新最新录制的轨迹 |
+| `/ftrender mode [tick\|axis]` | 无参查看状态卡；切换逐刻直线（`tick`）或轴向碰撞分解（`axis`）视图 |
+| `/ftrender info [brief\|detail]` | 无参查看状态卡；切换准星悬停 HUD 信息详略 |
+
+#### 服务端录制、快照与齐射命令（`/fusetick`）
+
+| 命令 | 说明 |
+| --- | --- |
+| `/fusetick` / `/fusetick status` | 查看运行概览、当前录制会话与快照数量 |
+| `/fusetick trace auto [on\|off]` | 无参查看状态卡；开关成品炮无感自动抓拍 |
+| `/fusetick trace auto config [maxKeep waveGapGt maxDurationGt [quietPreGt]]` | 无参查看当前抓拍参数卡（默认 `10 / 80 / 600 / 20`），带参修改并持久化 |
+| `/fusetick trace start [name] [clustered\|full]` | 手动开始黑匣子录制（适合单次精确采样） |
+| `/fusetick trace stop` / `/fusetick trace status` | 停止录制（聊天栏附 `[Render]` 一键渲染按钮）或查看录制状态 |
+| `/fusetick snapshot save <name> <from> <to>` | 保存炮膛区域方块与容器 NBT 快照 |
+| `/fusetick snapshot restore\|delete\|list [name\|all]` | 无损还原、删除或列出已保存快照 |
+| `/fusetick salvo run <name> [realtime\|sprint]` | 复现已保存的多波次 TNT 齐射预设（另有 `list` / `delete`） |
+| `/fusetick scan <from> <to>` | 统计选区内非空气与空气方块数量 |
+
+### 4. 本地数据与配置文件位置
+
+所有数据均保存在 `<游戏目录>/fusetick/` 下：
+- `config.json`：渲染开关与自动抓拍参数持久化文件
+- `traces/*.jsonl`：双精度 TNT 物理轨迹记录（纯文本 JSONL，可用任意脚本做二次分析）
+- `salvos/*.json`：齐射预设文件
+
+> 说明：仅单人或手动使用时，内置本地 HTTP Bridge 只绑定本机回环地址 `127.0.0.1` 且带随机 Token，不对外网开放，不影响正常游玩。
+
+---
+
+## 二、AI / MCP 协同开发指南（可选进阶）
+
+### 架构总览（两层解耦，便于分发与接入任意 Agent）
 
 - **`mod/`（Fabric 26.3 / Java 25）**：打包为单一轻量 `.jar`（零第三方胖依赖），提供：
   - **纯 TNT 逐刻/亚刻物理黑匣子**：通过 `PrimedTntMixin`、`EntityPhysicsMixin`、`ServerExplosionMixin` 记录完整 IEEE-754 双精度 `spawn` / `tick_pre` / `move`（含 `hitX/Y/Z` 碰撞轴与 `onGround`）/ `explosion` / `impulse`（同刻精确 `dv` 与爆炸栈隔离 `explosionId`）/ `remove`，后台单线程异步落盘至 JSONL。
@@ -11,10 +95,6 @@
   - **本地 HTTP JSON Bridge**：仅监听 `127.0.0.1`（默认端口 `26380`，冲突自动回退随机端口）+ 256-bit 随机 Bearer Token，自动写入含 `pid` 的 `bridge.json` 供外部 Agent 发现，停服时确定性释放端口与文件。
 - **`mcp/`（TypeScript MCP Server）**：标准 `stdio` MCP 代理，把本地 HTTP Bridge 翻译为 14 个面向 LLM 优化的 MCP 工具（报告原生附带以首个 TNT 生成为基准的 `GT+0` 相对刻与完整双精度坐标），支持 Antigravity、Claude Code、Cursor、Codex 等任意 MCP 客户端即插即用。
 - **`scripts/dev-client.ps1`**：完全隔离的 26.3 客户端启动脚本，不修改主 `.minecraft` 目录，仅同步 `carpet` / `carpet-tis-addition`（可选 `sodium` / `worldedit` / `litematica`）到 `mod/run/mods/`。
-
----
-
-## 快速上手
 
 ### 1. 启动隔离的 26.3 完整客户端（含画面 + Carpet）
 
@@ -39,26 +119,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev-client.ps1 -IncludeSodium
 }
 ```
 
-### 3. 游戏内手动命令
+### 3. HTTP Bridge 摘要契约与同刻 `waves` 顺序
 
-- `/fusetick status`：查看 HTTP 桥状态、当前录制会话与已存快照数
-- `/fusetick trace start [name] [clustered|full]` / `/fusetick trace stop` / `/fusetick trace status`：手动开始、停止或查看当前黑匣子录制（受单段最长 GT 硬上限保护，超时自动截断落盘）
-- `/fusetick trace auto [on|off]` / `/fusetick trace auto config <maxKeep> <waveGapGt> <maxDurationGt> [quietPreGt]`：成品红石炮无感自动抓拍（默认前置静默 `20 GT` 后捕获首个 TNT 自动起录，将相邻生成间隔 `< 80 GT` 的连续波次归为一炮，满 `80 GT` 且活跃 TNT 全部引爆或超出 `600 GT` 硬上限自动结单落盘，仅对 `auto_shot` 环形覆写保留最近 `10` 条，不误删手动与预设轨迹）
-- `/fusetick snapshot save <name> <x1> <y1> <z1> <x2> <y2> <z2>`：保存炮膛方块与发射器 NBT 快照
-- `/fusetick snapshot restore <name>` / `/fusetick snapshot delete <name|all>` / `/fusetick snapshot list`：无损还原、删除或列出炮膛快照
-- `/fusetick salvo run <name> [realtime|sprint]` / `/fusetick salvo list` / `/fusetick salvo delete <name|all>`：运行、列出或删除已保存的多波次 TNT 齐射预设（支持动态 Tab 补全）
-- `/fusetick scan <x1> <y1> <z1> <x2> <y2> <z2>`：统计区域内非空气方块数
-- **客户端 3D 轨迹渲染（`/ftrender`，共 8 个精简子命令，完整支持 Tab 动态补全）**：
-  - `/ftrender switch <target> [tick|axis]`：清空并切换渲染单条记录（自动关闭 `auto` 防刷新覆盖；单记录按生成 GT 与簇分工分配多色，共轨伴飞段优先显示先生成的轨迹）
-  - `/ftrender add <target>`：叠加加载多条记录（自动关闭 `auto`；同时存在 2 条及以上记录时自动切换为「每条记录独占单色」）
-  - `/ftrender delete <loaded|all>`：移除指定已加载记录（剩 1 条时自动回切 GT 分簇多色模式）
-  - `/ftrender info [brief|detail]`：切换准星悬停 HUD 信息详略（`brief` 默认精简保留整数或最多 2 位小数；`detail` 展示完整 6 位双精度坐标、动量/速度、引信、累计位移、冲量 `dv`、碰撞轴与世界刻；自动受不透明方块遮挡）
-  - `/ftrender mode <tick|axis>`：切换逐 GT 折线视图 / 轴向碰撞分解（先 Y 后 X/Z）视图
-  - `/ftrender auto [on|off]` / `/ftrender status` / `/ftrender clear`：无参一键切换或显式开关自动追踪、查看当前图层配色列表与清空渲染
-  - **准星悬停识别（相对 `GT 0` 基准）**：准星移至任意 3D 轨迹线或标记点上时，自动以首个 TNT 生成时刻为 `GT 0`，在轨迹点旁与准星右侧双列对齐战术浮窗中显示所属记录名、簇分工、相对 GT、位置与动量信息
-- **HTTP Bridge 摘要契约与同刻 `waves` 顺序**：
-  - `/simulate/salvo` 与 `/salvos/run` 直接返回 `TraceSummary`（含 `explosionGroups`、`explosionTicks` 同刻 `maxChainSpread`、`clusters[].impulses[].explosionGroupId` 及 `unexplodedEntities[].chunkPos`）；`/simulate/batch` 在 `results[i].summary` 中返回同构的 `TraceSummary` 并附带 `index/name/status/error`。
-  - 同一 `delay` 刻内的多个 `waves` 严格按数组下标顺序生成并分配递增 `entityId`，在原版 `ServerLevel.tick()` 中按该实体顺序依次移动与结算爆炸。
+- `/simulate/salvo` 与 `/salvos/run` 直接返回 `TraceSummary`（含 `explosionGroups`、`explosionTicks` 同刻 `maxChainSpread`、`clusters[].impulses[].explosionGroupId` 及 `unexplodedEntities[].chunkPos`）；`/simulate/batch` 在 `results[i].summary` 中返回同构的 `TraceSummary` 并附带 `index/name/status/error`。
+- 同一 `delay` 刻内的多个 `waves` 严格按数组下标顺序生成并分配递增 `entityId`，在原版 `ServerLevel.tick()` 中按该实体顺序依次移动与结算爆炸。
 
 ### 4. MCP 工具一览（共 14 个）
 
@@ -81,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev-client.ps1 -IncludeSodium
 
 ---
 
-## 构建与测试
+## 三、从源码构建与测试
 
 ```powershell
 # 构建 Fabric Mod + 运行 JUnit 5 单测（需要 Java 25）

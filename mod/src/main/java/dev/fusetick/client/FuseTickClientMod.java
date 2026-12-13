@@ -1,6 +1,7 @@
 package dev.fusetick.client;
 
 import dev.fusetick.FuseTickMod;
+import dev.fusetick.config.FuseTickConfig;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -28,7 +29,8 @@ public final class FuseTickClientMod implements ClientModInitializer {
 		Path fusetickDir = FabricLoader.getInstance().getGameDir().resolve("fusetick");
 		Path tracesDir = fusetickDir.resolve("traces");
 		Path salvosDir = fusetickDir.resolve("salvos");
-		trajectoryRenderer = new TrajectoryRenderer(tracesDir, salvosDir);
+		FuseTickConfig config = FuseTickMod.getOrCreateConfig(fusetickDir);
+		trajectoryRenderer = new TrajectoryRenderer(tracesDir, salvosDir, config);
 
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
 				FuseTickClientCommand.register(dispatcher, trajectoryRenderer));
@@ -62,7 +64,6 @@ public final class FuseTickClientMod implements ClientModInitializer {
 			TrajectoryRenderer r = trajectoryRenderer;
 			if (r != null) {
 				r.clear();
-				r.setAutoEnabled(false);
 			}
 		});
 

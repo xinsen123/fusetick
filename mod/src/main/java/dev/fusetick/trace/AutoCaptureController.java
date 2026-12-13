@@ -1,5 +1,7 @@
 package dev.fusetick.trace;
 
+import dev.fusetick.config.FuseTickConfig;
+
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
@@ -47,6 +49,7 @@ public final class AutoCaptureController {
 	public record Config(boolean enabled, int maxKeep, int waveGapGt, int maxDurationGt, int quietPreGt) {}
 
 	private final TraceManager traceManager;
+	private final FuseTickConfig configStore;
 
 	private volatile boolean enabled = false;
 	private volatile int maxKeep = DEFAULT_MAX_KEEP;
@@ -61,7 +64,20 @@ public final class AutoCaptureController {
 	private long lastQuietAnchorTick = Long.MIN_VALUE;
 
 	public AutoCaptureController(TraceManager traceManager) {
+		this(traceManager, null);
+	}
+
+	public AutoCaptureController(TraceManager traceManager, FuseTickConfig configStore) {
 		this.traceManager = traceManager;
+		this.configStore = configStore;
+		if (configStore != null) {
+			FuseTickConfig.AutoCaptureSettings saved = configStore.getAutoCaptureSettings();
+			this.enabled = saved.enabled();
+			this.maxKeep = saved.maxKeep();
+			this.waveGapGt = saved.waveGapGt();
+			this.maxDurationGt = saved.maxDurationGt();
+			this.quietPreGt = saved.quietPreGt();
+		}
 	}
 
 	public boolean isEnabled() {
@@ -91,6 +107,7 @@ public final class AutoCaptureController {
 			}
 			clearCaptureState(currentTick);
 		}
+		persistConfig();
 		return getConfig();
 	}
 
@@ -112,7 +129,14 @@ public final class AutoCaptureController {
 		this.waveGapGt = waveGapGt;
 		this.maxDurationGt = maxDurationGt;
 		this.quietPreGt = qp;
+		persistConfig();
 		return getConfig();
+	}
+
+	private void persistConfig() {
+		if (configStore != null) {
+			configStore.updateAutoCaptureSettings(enabled, maxKeep, waveGapGt, maxDurationGt, quietPreGt);
+		}
 	}
 
 	public synchronized void resetRuntimeState() {

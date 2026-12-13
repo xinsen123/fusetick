@@ -2,12 +2,15 @@ package dev.fusetick;
 
 import dev.fusetick.bridge.LocalHttpBridge;
 import dev.fusetick.command.FuseTickCommand;
+import dev.fusetick.config.FuseTickConfig;
 import dev.fusetick.sim.RegionSnapshotManager;
 import dev.fusetick.sim.SalvoPresetStore;
 import dev.fusetick.sim.SalvoSimulator;
 import dev.fusetick.trace.AutoCaptureController;
 import dev.fusetick.trace.TraceManager;
 import dev.fusetick.trace.TraceSession;
+import dev.fusetick.ui.FuseTickChat;
+import net.minecraft.ChatFormatting;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
@@ -29,6 +32,7 @@ public class FuseTickMod implements ModInitializer {
 	public static final String MOD_ID = "fusetick";
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
+	private static volatile FuseTickConfig config;
 	private static volatile TraceManager traceManager;
 	private static volatile AutoCaptureController autoCaptureController;
 	private static volatile RegionSnapshotManager snapshotManager;
@@ -40,8 +44,9 @@ public class FuseTickMod implements ModInitializer {
 	public void onInitialize() {
 		Path gameDir = FabricLoader.getInstance().getGameDir();
 		Path fusetickDir = gameDir.resolve("fusetick");
+		FuseTickConfig cfg = getOrCreateConfig(fusetickDir);
 		traceManager = new TraceManager(fusetickDir.resolve("traces"));
-		autoCaptureController = new AutoCaptureController(traceManager);
+		autoCaptureController = new AutoCaptureController(traceManager, cfg);
 		snapshotManager = new RegionSnapshotManager();
 		presetStore = new SalvoPresetStore(fusetickDir.resolve("salvos"));
 		salvoSimulator = new SalvoSimulator(traceManager, snapshotManager);
@@ -54,8 +59,8 @@ public class FuseTickMod implements ModInitializer {
 			AutoCaptureController auto = autoCaptureController;
 			if (auto != null && tnt.tickCount == 0 && world.isPositionEntityTicking(tnt.blockPosition())) {
 				AutoCaptureController.CaptureEvent ev = auto.onTntSpawn(world.getGameTime(), tnt.getId());
-				if (ev != null && ev.message() != null) {
-					broadcastMessage(world.getServer(), ev.message());
+				if (ev != null) {
+					broadcastCaptureEvent(world.getServer(), ev);
 				}
 			}
 			TraceSession session = getActiveTraceSession();
@@ -80,8 +85,8 @@ public class FuseTickMod implements ModInitializer {
 			if (auto != null) {
 				long tick = server.overworld().getGameTime();
 				AutoCaptureController.CaptureEvent ev = auto.onEndServerTick(tick);
-				if (ev != null && ev.message() != null) {
-					broadcastMessage(server, ev.message());
+				if (ev != null) {
+					broadcastCaptureEvent(server, ev);
 				}
 			}
 		});
@@ -132,14 +137,68 @@ public class FuseTickMod implements ModInitializer {
 		return tm != null ? tm.getActive() : null;
 	}
 
-	private static void broadcastMessage(MinecraftServer server, String message) {
-		if (server == null || message == null) return;
-		Component comp = Component.literal(message);
+	private static void broadcastCaptureEvent(MinecraftServer server, AutoCaptureController.CaptureEvent ev) {
+		if (server == null || ev == null) return;
+		Component comp = formatCaptureEvent(ev);
+		if (comp == null) return;
 		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 			player.sendSystemMessage(comp);
 		}
 	}
 
+	private static Component formatCaptureEvent(AutoCaptureController.CaptureEvent ev) {
+		if ("started".equals(ev.kind())) {
+			AutoCaptureController auto = autoCaptureController;
+			AutoCaptureController.Config cfg = auto != null ? auto.getConfig() : null;
+			var msg = FuseTickChat.autoPrefix()
+					.append(Component.literal("Capturing ").withStyle(ChatFormatting.GRAY))
+					.append(Component.literal(ev.runId()).withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD));
+			if (cfg != null) {
+				msg.append(Component.literal("  ").withStyle(ChatFormatting.DARK_GRAY))
+						.append(FuseTickChat.kv("gap", cfg.waveGapGt() + "gt", ChatFormatting.WHITE))
+						.append(FuseTickChat.sep())
+						.append(FuseTickChat.kv("max", cfg.maxDurationGt() + "gt", ChatFormatting.WHITE))
+						.append(FuseTickChat.sep())
+						.append(FuseTickChat.kv("keep", String.valueOf(cfg.maxKeep()), ChatFormatting.WHITE));
+			}
+			return msg;
+		}
+		if ("finished".equals(ev.kind()) && ev.summary() != null) {
+			var s = ev.summary();
+			long span = Math.max(0L, s.endTick - s.baseTick);
+			var msg = FuseTickChat.autoPrefix()
+					.append(Component.literal("Saved ").withStyle(ChatFormatting.GREEN))
+					.append(Component.literal(s.runId).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("  "))
+					.append(FuseTickChat.kv("span", span + "gt", ChatFormatting.AQUA))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("explosions", String.valueOf(s.explosionCount), ChatFormatting.GOLD))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("clusters", String.valueOf(s.clusters.size()), ChatFormatting.WHITE));
+			if (s.truncated) {
+				msg.append(Component.literal(" [TRUNCATED]").withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+			}
+			msg.append(Component.literal(" "))
+					.append(FuseTickChat.runButton("[Render]", "/ftrender switch " + s.runId, "点击立即在 3D 视图中切换渲染此轨迹", ChatFormatting.AQUA));
+			return msg;
+		}
+		if ("manual_truncated".equals(ev.kind()) && ev.summary() != null) {
+			return FuseTickChat.prefix()
+					.append(Component.literal("Manual trace ").withStyle(ChatFormatting.YELLOW))
+					.append(Component.literal(ev.summary().runId).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal(" reached maxDurationGt and was auto-stopped.").withStyle(ChatFormatting.GRAY));
+		}
+		return ev.message() != null ? FuseTickChat.autoPrefix().append(Component.literal(ev.message()).withStyle(ChatFormatting.GRAY)) : null;
+	}
+
+	public static synchronized FuseTickConfig getOrCreateConfig(Path fusetickDir) {
+		if (config == null) {
+			config = new FuseTickConfig(fusetickDir.resolve("config.json"));
+		}
+		return config;
+	}
+
+	public static FuseTickConfig getConfig() { return config; }
 	public static TraceManager getTraceManager() { return traceManager; }
 	public static AutoCaptureController getAutoCaptureController() { return autoCaptureController; }
 	public static RegionSnapshotManager getSnapshotManager() { return snapshotManager; }

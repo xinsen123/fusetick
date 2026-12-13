@@ -1,7 +1,10 @@
 package dev.fusetick.client;
 
 import dev.fusetick.FuseTickMod;
+import dev.fusetick.config.FuseTickConfig;
 import dev.fusetick.render.RenderMode;
+import dev.fusetick.ui.FuseTickChat;
+import net.minecraft.ChatFormatting;
 import dev.fusetick.render.TraceFileResolver;
 import dev.fusetick.render.TrajectoryBuilder;
 import dev.fusetick.render.TrajectoryData.ColorPolicy;
@@ -65,6 +68,7 @@ public final class TrajectoryRenderer {
 
 	private final Path tracesDir;
 	private final Path salvosDir;
+	private final FuseTickConfig configStore;
 	private final AtomicBoolean autoPollInFlight = new AtomicBoolean(false);
 
 	private RenderMode mode = RenderMode.TICK;
@@ -117,8 +121,19 @@ public final class TrajectoryRenderer {
 	}
 
 	public TrajectoryRenderer(Path tracesDir, Path salvosDir) {
+		this(tracesDir, salvosDir, null);
+	}
+
+	public TrajectoryRenderer(Path tracesDir, Path salvosDir, FuseTickConfig configStore) {
 		this.tracesDir = tracesDir;
 		this.salvosDir = salvosDir;
+		this.configStore = configStore;
+		if (configStore != null) {
+			FuseTickConfig.RenderSettings saved = configStore.getRenderSettings();
+			this.mode = saved.mode();
+			this.infoMode = saved.infoMode();
+			this.autoEnabled = saved.auto();
+		}
 	}
 
 	public Path getTracesDir() {
@@ -142,6 +157,7 @@ public final class TrajectoryRenderer {
 			throw new IllegalArgumentException("HUD info mode must not be null");
 		}
 		this.infoMode = newInfoMode;
+		persistRenderConfig();
 		if (this.currentHover != null) {
 			this.cachedHudCard = TrajectoryHudFormatter.buildCard(this.currentHover, this.infoMode);
 			this.lastCardMode = this.infoMode;
@@ -181,6 +197,7 @@ public final class TrajectoryRenderer {
 		TraceFileResolver.TraceFileEntry entry = resolveOrThrow(query);
 		if (optionalMode != null) {
 			this.mode = optionalMode;
+			persistRenderConfig();
 		}
 		ParsedTrace parsed = TrajectoryBuilder.parseFile(entry.path());
 		Path norm = entry.path().toAbsolutePath().normalize();
@@ -272,6 +289,7 @@ public final class TrajectoryRenderer {
 			throw new IllegalArgumentException("Render mode must not be null");
 		}
 		this.mode = newMode;
+		persistRenderConfig();
 		if (!this.loadedEntries.isEmpty()) {
 			rebuildPrimitives();
 		}
@@ -293,6 +311,13 @@ public final class TrajectoryRenderer {
 		this.autoEnabled = enabled;
 		this.pollTickCounter = 0;
 		this.pendingCandidate = null;
+		persistRenderConfig();
+	}
+
+	private void persistRenderConfig() {
+		if (configStore != null) {
+			configStore.updateRenderSettings(this.mode, this.infoMode, this.autoEnabled);
+		}
 	}
 
 	private TraceFileResolver.TraceFileEntry resolveOrThrow(String query) throws IOException {
@@ -720,12 +745,15 @@ public final class TrajectoryRenderer {
 				this.lastAutoLoaded = FileStamp.of(newest);
 				TraceLayerSummary summary = findLayerSummary(key);
 				if (client.player != null && summary != null) {
-					client.player.sendSystemMessage(Component.literal(
-							"[FuseTick Render] Auto-switched -> " + summary.traceKey()
-									+ " (" + summary.runId()
-									+ ", spawnGTColors=" + summary.distinctClusterColorCount()
-									+ ", tracks=" + (summary.warheadTrackCount() + summary.propellantTrackCount())
-									+ ", explosions=" + summary.explosionCount() + ")"));
+					client.player.sendSystemMessage(FuseTickChat.renderPrefix()
+							.append(Component.literal("Auto-switched ").withStyle(ChatFormatting.GRAY))
+							.append(FuseTickChat.coloredDotBadge(summary.traceKey(), summary.displayColor()))
+							.append(Component.literal("  "))
+							.append(FuseTickChat.kv("colors", String.valueOf(summary.distinctClusterColorCount()), ChatFormatting.AQUA))
+							.append(FuseTickChat.sep())
+							.append(FuseTickChat.kv("tracks", String.valueOf(summary.warheadTrackCount() + summary.propellantTrackCount()), ChatFormatting.WHITE))
+							.append(FuseTickChat.sep())
+							.append(FuseTickChat.kv("explosions", String.valueOf(summary.explosionCount()), ChatFormatting.GOLD)));
 				}
 			});
 		} catch (Exception e) {

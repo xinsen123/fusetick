@@ -7,6 +7,7 @@ import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import dev.fusetick.FuseTickMod;
 import dev.fusetick.bridge.LocalHttpBridge;
+import dev.fusetick.config.FuseTickConfig;
 import dev.fusetick.sim.BlockScanner;
 import dev.fusetick.sim.RegionSnapshotManager;
 import dev.fusetick.sim.SalvoPresetStore;
@@ -16,11 +17,15 @@ import dev.fusetick.trace.TraceManager;
 import dev.fusetick.trace.TraceMode;
 import dev.fusetick.trace.TraceSession;
 import dev.fusetick.trace.TraceSummary;
+import dev.fusetick.ui.FuseTickChat;
+import dev.fusetick.ui.FuseTickChat.OptionChoice;
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.level.ServerLevel;
 
 import java.util.List;
@@ -32,22 +37,10 @@ public final class FuseTickCommand {
 
 	public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
 		dispatcher.register(Commands.literal("fusetick")
-				.then(Commands.literal("status").executes(ctx -> {
-					LocalHttpBridge bridge = FuseTickMod.getBridge();
-					TraceManager tm = FuseTickMod.getTraceManager();
-					RegionSnapshotManager sm = FuseTickMod.getSnapshotManager();
-					String bridgeInfo = bridge != null && bridge.isRunning()
-							? "127.0.0.1:" + bridge.getPort()
-							: "stopped";
-					TraceSession active = tm != null ? tm.getActive() : null;
-					int snapCount = sm != null ? sm.list().size() : 0;
-					ctx.getSource().sendSuccess(() -> Component.literal(
-							"[FuseTick] bridge=" + bridgeInfo
-									+ " | trace=" + (active != null ? active.getRunId() : "idle")
-									+ " | snapshots=" + snapCount), false);
-					return 1;
-				}))
+				.executes(ctx -> reportOverview(ctx.getSource()))
+				.then(Commands.literal("status").executes(ctx -> reportOverview(ctx.getSource())))
 				.then(Commands.literal("trace")
+						.executes(ctx -> reportTraceStatus(ctx.getSource()))
 						.then(Commands.literal("start")
 								.executes(ctx -> startTrace(ctx.getSource(), "manual", TraceMode.CLUSTERED))
 								.then(Commands.argument("name", StringArgumentType.word())
@@ -58,33 +51,14 @@ public final class FuseTickCommand {
 														ctx.getSource(),
 														StringArgumentType.getString(ctx, "name"),
 														TraceMode.parseOrDefault(StringArgumentType.getString(ctx, "mode")))))))
-						.then(Commands.literal("stop").executes(ctx -> {
-							TraceManager tm = FuseTickMod.getTraceManager();
-							if (tm == null) {
-								ctx.getSource().sendFailure(Component.literal("[FuseTick] TraceManager not initialized."));
-								return 0;
-							}
-							TraceSummary summary = tm.stopSession(ctx.getSource().getLevel().getGameTime());
-							if (summary == null) {
-								ctx.getSource().sendFailure(Component.literal("[FuseTick] No active trace session."));
-								return 0;
-							}
-							ctx.getSource().sendSuccess(() -> Component.literal(
-									"[FuseTick] Stopped trace " + summary.runId
-											+ " (mode=" + summary.mode
-											+ ", events=" + summary.totalEvents + "/" + summary.rawEvents
-											+ ", clusters=" + summary.clusters.size()
-											+ ", entities=" + summary.entities.size()
-											+ ", explosions=" + summary.explosionCount
-											+ ", file=" + summary.traceFile + ")"), false);
-							return 1;
-						}))
+						.then(Commands.literal("stop").executes(ctx -> stopTrace(ctx.getSource())))
 						.then(Commands.literal("status").executes(ctx -> reportTraceStatus(ctx.getSource())))
 						.then(Commands.literal("auto")
-								.executes(ctx -> toggleAutoCapture(ctx.getSource(), null))
-								.then(Commands.literal("on").executes(ctx -> toggleAutoCapture(ctx.getSource(), true)))
-								.then(Commands.literal("off").executes(ctx -> toggleAutoCapture(ctx.getSource(), false)))
+								.executes(ctx -> showAutoCaptureCard(ctx.getSource()))
+								.then(Commands.literal("on").executes(ctx -> setAutoCapture(ctx.getSource(), true)))
+								.then(Commands.literal("off").executes(ctx -> setAutoCapture(ctx.getSource(), false)))
 								.then(Commands.literal("config")
+										.executes(ctx -> showAutoCaptureConfigCard(ctx.getSource()))
 										.then(Commands.argument("maxKeep", IntegerArgumentType.integer(1, 100))
 												.then(Commands.argument("waveGapGt", IntegerArgumentType.integer(1, 1200))
 														.then(Commands.argument("maxDurationGt", IntegerArgumentType.integer(20, 12000))
@@ -116,13 +90,16 @@ public final class FuseTickCommand {
 																		level, name,
 																		new int[]{from.getX(), from.getY(), from.getZ()},
 																		new int[]{to.getX(), to.getY(), to.getZ()});
-																ctx.getSource().sendSuccess(() -> Component.literal(
-																		"[FuseTick] Saved snapshot '" + info.name()
-																				+ "' (" + info.blockCount() + " blocks, "
-																				+ info.blockEntityCount() + " blockEntities)"), false);
+																ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+																		.append(Component.literal("Saved snapshot ").withStyle(ChatFormatting.GRAY))
+																		.append(Component.literal(info.name()).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+																		.append(Component.literal("  "))
+																		.append(FuseTickChat.kv("blocks", String.valueOf(info.blockCount()), ChatFormatting.WHITE))
+																		.append(FuseTickChat.sep())
+																		.append(FuseTickChat.kv("blockEntities", String.valueOf(info.blockEntityCount()), ChatFormatting.GRAY)), false);
 																return 1;
 															} catch (Exception e) {
-																ctx.getSource().sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+																ctx.getSource().sendFailure(FuseTickChat.error(e.getMessage()));
 																return 0;
 															}
 														})))))
@@ -134,14 +111,16 @@ public final class FuseTickCommand {
 											try {
 												RegionSnapshotManager.RestoreResult res = FuseTickMod.getSnapshotManager()
 														.restore(ctx.getSource().getServer(), name, true);
-												ctx.getSource().sendSuccess(() -> Component.literal(
-														"[FuseTick] Restored '" + res.name() + "' ("
-																+ res.blocksRestored() + " blocks, "
-																+ res.blockEntitiesRestored() + " blockEntities, cleared "
-																+ res.tntCleared() + " TNT)"), false);
+												ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+														.append(Component.literal("Restored ").withStyle(ChatFormatting.GREEN))
+														.append(Component.literal(res.name()).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+														.append(Component.literal("  "))
+														.append(FuseTickChat.kv("blocks", String.valueOf(res.blocksRestored()), ChatFormatting.WHITE))
+														.append(FuseTickChat.sep())
+														.append(FuseTickChat.kv("tntCleared", String.valueOf(res.tntCleared()), ChatFormatting.GOLD)), false);
 												return 1;
 											} catch (Exception e) {
-												ctx.getSource().sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+												ctx.getSource().sendFailure(FuseTickChat.error(e.getMessage()));
 												return 0;
 											}
 										})))
@@ -153,23 +132,27 @@ public final class FuseTickCommand {
 											RegionSnapshotManager sm = FuseTickMod.getSnapshotManager();
 											if ("all".equalsIgnoreCase(name)) {
 												int count = sm.clear();
-												ctx.getSource().sendSuccess(() -> Component.literal(
-														"[FuseTick] Cleared all snapshots (" + count + " removed)."), false);
+												ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+														.append(Component.literal("Cleared all snapshots ").withStyle(ChatFormatting.GRAY))
+														.append(Component.literal("(" + count + " removed)").withStyle(ChatFormatting.YELLOW)), false);
 												return 1;
 											}
 											if (sm.delete(name)) {
-												ctx.getSource().sendSuccess(() -> Component.literal(
-														"[FuseTick] Deleted snapshot '" + name + "' (" + sm.list().size() + " remaining)."), false);
+												ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+														.append(Component.literal("Deleted snapshot ").withStyle(ChatFormatting.GRAY))
+														.append(Component.literal(name).withStyle(ChatFormatting.YELLOW))
+														.append(Component.literal(" (" + sm.list().size() + " remaining)").withStyle(ChatFormatting.DARK_GRAY)), false);
 												return 1;
 											}
-											ctx.getSource().sendFailure(Component.literal("[FuseTick] Snapshot not found: " + name));
+											ctx.getSource().sendFailure(FuseTickChat.error("Snapshot not found: " + name));
 											return 0;
 										})))
 						.then(Commands.literal("list").executes(ctx -> {
 							var list = FuseTickMod.getSnapshotManager().list();
-							ctx.getSource().sendSuccess(() -> Component.literal(
-									"[FuseTick] Snapshots (" + list.size() + "): "
-											+ list.stream().map(RegionSnapshotManager.SnapshotInfo::name).toList()), false);
+							ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+									.append(Component.literal("Snapshots (" + list.size() + "): ").withStyle(ChatFormatting.GRAY))
+									.append(Component.literal(list.stream().map(RegionSnapshotManager.SnapshotInfo::name).toList().toString())
+											.withStyle(ChatFormatting.AQUA)), false);
 							return 1;
 						})))
 				.then(Commands.literal("salvo")
@@ -179,42 +162,45 @@ public final class FuseTickCommand {
 										.executes(ctx -> {
 											SalvoPresetStore store = FuseTickMod.getPresetStore();
 											if (store == null) {
-												ctx.getSource().sendFailure(Component.literal("[FuseTick] SalvoPresetStore not initialized."));
+												ctx.getSource().sendFailure(FuseTickChat.error("SalvoPresetStore not initialized."));
 												return 0;
 											}
 											String name = StringArgumentType.getString(ctx, "name");
 											try {
 												if ("all".equalsIgnoreCase(name)) {
 													int count = store.clear();
-													ctx.getSource().sendSuccess(() -> Component.literal(
-															"[FuseTick] Cleared all salvo presets (" + count + " removed)."), false);
+													ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+															.append(Component.literal("Cleared all salvo presets ").withStyle(ChatFormatting.GRAY))
+															.append(Component.literal("(" + count + " removed)").withStyle(ChatFormatting.YELLOW)), false);
 													return 1;
 												}
 												if (store.delete(name)) {
-													ctx.getSource().sendSuccess(() -> Component.literal(
-															"[FuseTick] Deleted salvo preset '" + name + "'."), false);
+													ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+															.append(Component.literal("Deleted salvo preset ").withStyle(ChatFormatting.GRAY))
+															.append(Component.literal(name).withStyle(ChatFormatting.YELLOW)), false);
 													return 1;
 												}
-												ctx.getSource().sendFailure(Component.literal("[FuseTick] Salvo preset not found: " + name));
+												ctx.getSource().sendFailure(FuseTickChat.error("Salvo preset not found: " + name));
 												return 0;
 											} catch (Exception e) {
-												ctx.getSource().sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+												ctx.getSource().sendFailure(FuseTickChat.error(e.getMessage()));
 												return 0;
 											}
 										})))
 						.then(Commands.literal("list").executes(ctx -> {
 							SalvoPresetStore store = FuseTickMod.getPresetStore();
 							if (store == null) {
-								ctx.getSource().sendFailure(Component.literal("[FuseTick] SalvoPresetStore not initialized."));
+								ctx.getSource().sendFailure(FuseTickChat.error("SalvoPresetStore not initialized."));
 								return 0;
 							}
 							try {
 								var names = store.list();
-								ctx.getSource().sendSuccess(() -> Component.literal(
-										"[FuseTick] Salvo presets (" + names.size() + "): " + names), false);
+								ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+										.append(Component.literal("Salvo presets (" + names.size() + "): ").withStyle(ChatFormatting.GRAY))
+										.append(Component.literal(names.toString()).withStyle(ChatFormatting.AQUA)), false);
 								return 1;
 							} catch (Exception e) {
-								ctx.getSource().sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+								ctx.getSource().sendFailure(FuseTickChat.error(e.getMessage()));
 								return 0;
 							}
 						}))
@@ -240,24 +226,168 @@ public final class FuseTickCommand {
 														new int[]{from.getX(), from.getY(), from.getZ()},
 														new int[]{to.getX(), to.getY(), to.getZ()},
 														false);
-												ctx.getSource().sendSuccess(() -> Component.literal(
-														"[FuseTick] Scanned " + res.volume() + " blocks ("
-																+ res.returnedCount() + " non-air, "
-																+ res.airCount() + " air)"), false);
+												ctx.getSource().sendSuccess(() -> FuseTickChat.prefix()
+														.append(Component.literal("Scanned ").withStyle(ChatFormatting.GRAY))
+														.append(Component.literal(res.volume() + " blocks").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+														.append(Component.literal("  "))
+														.append(FuseTickChat.kv("non-air", String.valueOf(res.returnedCount()), ChatFormatting.AQUA))
+														.append(FuseTickChat.sep())
+														.append(FuseTickChat.kv("air", String.valueOf(res.airCount()), ChatFormatting.DARK_GRAY)), false);
 												return 1;
 											} catch (Exception e) {
-												ctx.getSource().sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+												ctx.getSource().sendFailure(FuseTickChat.error(e.getMessage()));
 												return 0;
 											}
 										}))))
 		);
 	}
 
+	private static int reportOverview(CommandSourceStack source) {
+		LocalHttpBridge bridge = FuseTickMod.getBridge();
+		TraceManager tm = FuseTickMod.getTraceManager();
+		AutoCaptureController auto = FuseTickMod.getAutoCaptureController();
+		RegionSnapshotManager sm = FuseTickMod.getSnapshotManager();
+
+		boolean bridgeUp = bridge != null && bridge.isRunning();
+		TraceSession active = tm != null ? tm.getActive() : null;
+		int snapCount = sm != null ? sm.list().size() : 0;
+		boolean autoOn = auto != null && auto.isEnabled();
+
+		MutableComponent panel = Component.empty();
+		panel.append(Component.literal("FuseTick Status").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+				.append(Component.literal("\n"))
+				.append(FuseTickChat.kv("bridge", bridgeUp ? "127.0.0.1:" + bridge.getPort() : "stopped",
+						bridgeUp ? ChatFormatting.GREEN : ChatFormatting.RED))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("trace", active != null ? active.getRunId() : "idle",
+						active != null ? ChatFormatting.YELLOW : ChatFormatting.GRAY))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("snapshots", String.valueOf(snapCount), ChatFormatting.AQUA))
+				.append(Component.literal("\n"))
+				.append(Component.literal("Quick: ").withStyle(ChatFormatting.GRAY))
+				.append(FuseTickChat.runButton("[trace.auto: " + (autoOn ? "on" : "off") + "]",
+						"/fusetick trace auto", "点击查看或切换成品炮自动抓拍", autoOn ? ChatFormatting.GREEN : ChatFormatting.RED))
+				.append(Component.literal(" "))
+				.append(FuseTickChat.runButton("[Render Status]", "/ftrender status", "查看 3D 渲染状态与设置", ChatFormatting.AQUA));
+		source.sendSuccess(() -> panel, false);
+		return 1;
+	}
+
+	private static int showAutoCaptureCard(CommandSourceStack source) {
+		AutoCaptureController auto = FuseTickMod.getAutoCaptureController();
+		if (auto == null) {
+			source.sendFailure(FuseTickChat.error("AutoCaptureController not initialized."));
+			return 0;
+		}
+		AutoCaptureController.Config cfg = auto.getConfig();
+		boolean enabled = cfg.enabled();
+		boolean isDefault = enabled == FuseTickConfig.DEFAULT_AUTO_CAPTURE.enabled();
+		String runtimeState = auto.getState().name().toLowerCase(Locale.ROOT);
+
+		MutableComponent extra = Component.literal("State: ").withStyle(ChatFormatting.GRAY)
+				.append(Component.literal(runtimeState).withStyle(
+						auto.getState() == AutoCaptureController.State.RECORDING ? ChatFormatting.YELLOW
+								: (enabled ? ChatFormatting.AQUA : ChatFormatting.DARK_GRAY)))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("keep", String.valueOf(cfg.maxKeep()), ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("gap", cfg.waveGapGt() + "gt", ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("max", cfg.maxDurationGt() + "gt", ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("quietPre", cfg.quietPreGt() + "gt", ChatFormatting.WHITE))
+				.append(Component.literal(" "))
+				.append(FuseTickChat.runButton("[Config]", "/fusetick trace auto config", "查看并修改自动抓拍参数", ChatFormatting.AQUA));
+
+		source.sendSuccess(() -> FuseTickChat.optionCard(
+				"trace.auto",
+				"自动监测成品炮开炮并录制轨迹，按时间窗合并同发波次并滚动保留最近 N 次",
+				List.of("trace", "auto"),
+				enabled ? "on" : "off",
+				enabled ? ChatFormatting.GREEN : ChatFormatting.RED,
+				isDefault,
+				List.of(
+						new OptionChoice("on", "/fusetick trace auto on", "开启成品炮自动抓拍（ARMED）", enabled),
+						new OptionChoice("off", "/fusetick trace auto off", "关闭自动抓拍", !enabled)
+				),
+				extra
+		), false);
+		return 1;
+	}
+
+	private static int showAutoCaptureConfigCard(CommandSourceStack source) {
+		AutoCaptureController auto = FuseTickMod.getAutoCaptureController();
+		if (auto == null) {
+			source.sendFailure(FuseTickChat.error("AutoCaptureController not initialized."));
+			return 0;
+		}
+		AutoCaptureController.Config cfg = auto.getConfig();
+		FuseTickConfig.AutoCaptureSettings def = FuseTickConfig.DEFAULT_AUTO_CAPTURE;
+		boolean isDefault = cfg.maxKeep() == def.maxKeep()
+				&& cfg.waveGapGt() == def.waveGapGt()
+				&& cfg.maxDurationGt() == def.maxDurationGt()
+				&& cfg.quietPreGt() == def.quietPreGt();
+
+		String suggestCmd = "/fusetick trace auto config "
+				+ cfg.maxKeep() + " " + cfg.waveGapGt() + " " + cfg.maxDurationGt() + " " + cfg.quietPreGt();
+
+		MutableComponent panel = Component.empty();
+		panel.append(Component.literal("trace.auto.config").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+				.append(Component.literal("\n"))
+				.append(Component.literal("成品炮自动抓拍窗口与滚动保留参数（持久化保存）").withStyle(ChatFormatting.GRAY))
+				.append(Component.literal("\n"))
+				.append(Component.literal("Tags: ").withStyle(ChatFormatting.GRAY))
+				.append(Component.literal("[trace]").withStyle(ChatFormatting.AQUA))
+				.append(Component.literal(", ").withStyle(ChatFormatting.GRAY))
+				.append(Component.literal("[auto]").withStyle(ChatFormatting.AQUA))
+				.append(Component.literal("\n"))
+				.append(Component.literal("Current: ").withStyle(ChatFormatting.GRAY))
+				.append(FuseTickChat.kv("keep", String.valueOf(cfg.maxKeep()), ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("gap", cfg.waveGapGt() + "gt", ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("max", cfg.maxDurationGt() + "gt", ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("quietPre", cfg.quietPreGt() + "gt", ChatFormatting.WHITE))
+				.append(Component.literal(isDefault ? " (default)" : " (modified)")
+						.withStyle(isDefault ? ChatFormatting.DARK_GRAY : ChatFormatting.GREEN))
+				.append(Component.literal("\n"))
+				.append(Component.literal("Action: ").withStyle(ChatFormatting.GRAY))
+				.append(FuseTickChat.suggestButton("[Edit Params]", suggestCmd, "点击在聊天栏填入当前参数以便修改", ChatFormatting.YELLOW));
+		source.sendSuccess(() -> panel, false);
+		return 1;
+	}
+
+	private static int stopTrace(CommandSourceStack source) {
+		TraceManager tm = FuseTickMod.getTraceManager();
+		if (tm == null) {
+			source.sendFailure(FuseTickChat.error("TraceManager not initialized."));
+			return 0;
+		}
+		TraceSummary summary = tm.stopSession(source.getLevel().getGameTime());
+		if (summary == null) {
+			source.sendFailure(FuseTickChat.error("No active trace session."));
+			return 0;
+		}
+		source.sendSuccess(() -> FuseTickChat.prefix()
+				.append(Component.literal("Stopped trace ").withStyle(ChatFormatting.GREEN))
+				.append(Component.literal(summary.runId).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+				.append(Component.literal("  "))
+				.append(FuseTickChat.kv("mode", summary.mode, ChatFormatting.AQUA))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("clusters", String.valueOf(summary.clusters.size()), ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("explosions", String.valueOf(summary.explosionCount), ChatFormatting.GOLD))
+				.append(Component.literal(" "))
+				.append(FuseTickChat.runButton("[Render]", "/ftrender switch " + summary.runId, "点击立即在 3D 视图中渲染", ChatFormatting.AQUA)), false);
+		return 1;
+	}
+
 	private static int runSalvoPreset(CommandSourceStack source, String name, String stepMode) {
 		SalvoPresetStore store = FuseTickMod.getPresetStore();
 		SalvoSimulator sim = FuseTickMod.getSalvoSimulator();
 		if (store == null || sim == null) {
-			source.sendFailure(Component.literal("[FuseTick] Salvo simulator not initialized."));
+			source.sendFailure(FuseTickChat.error("Salvo simulator not initialized."));
 			return 0;
 		}
 		try {
@@ -266,18 +396,24 @@ public final class FuseTickCommand {
 					source.getServer(),
 					req,
 					stepMode,
-					summary -> source.sendSuccess(() -> Component.literal(
-							"[FuseTick] Salvo '" + name + "' done: clusters=" + summary.clusters.size()
-									+ ", explosions=" + summary.explosionCount
-									+ ", events=" + summary.totalEvents + "/" + summary.rawEvents
-									+ ", file=" + summary.traceFile), false),
-					err -> source.sendFailure(Component.literal("[FuseTick] Salvo '" + name + "' failed: " + err))
+					summary -> source.sendSuccess(() -> FuseTickChat.prefix()
+							.append(Component.literal("Salvo ").withStyle(ChatFormatting.GREEN))
+							.append(Component.literal(name).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+							.append(Component.literal(" done  ").withStyle(ChatFormatting.GRAY))
+							.append(FuseTickChat.kv("clusters", String.valueOf(summary.clusters.size()), ChatFormatting.WHITE))
+							.append(FuseTickChat.sep())
+							.append(FuseTickChat.kv("explosions", String.valueOf(summary.explosionCount), ChatFormatting.GOLD))
+							.append(Component.literal(" "))
+							.append(FuseTickChat.runButton("[Render]", "/ftrender switch " + summary.runId, "点击渲染本次齐射轨迹", ChatFormatting.AQUA)), false),
+					err -> source.sendFailure(FuseTickChat.error("Salvo '" + name + "' failed: " + err))
 			);
-			source.sendSuccess(() -> Component.literal(
-					"[FuseTick] Firing salvo preset '" + name + "' (mode=" + stepMode + ")..."), false);
+			source.sendSuccess(() -> FuseTickChat.prefix()
+					.append(Component.literal("Firing salvo ").withStyle(ChatFormatting.GRAY))
+					.append(Component.literal(name).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+					.append(Component.literal(" (" + stepMode + ")...").withStyle(ChatFormatting.DARK_GRAY)), false);
 			return 1;
 		} catch (Exception e) {
-			source.sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+			source.sendFailure(FuseTickChat.error(e.getMessage()));
 			return 0;
 		}
 	}
@@ -285,35 +421,42 @@ public final class FuseTickCommand {
 	private static int startTrace(CommandSourceStack source, String name, TraceMode mode) {
 		TraceManager tm = FuseTickMod.getTraceManager();
 		if (tm == null) {
-			source.sendFailure(Component.literal("[FuseTick] TraceManager not initialized."));
+			source.sendFailure(FuseTickChat.error("TraceManager not initialized."));
 			return 0;
 		}
 		try {
 			TraceSession session = tm.startSession(name, mode, source.getLevel().getGameTime(), false);
-			source.sendSuccess(() -> Component.literal(
-					"[FuseTick] Started trace " + session.getRunId()
-							+ " (mode=" + session.getMode().name().toLowerCase() + ") -> " + session.getTraceFile()), false);
+			source.sendSuccess(() -> FuseTickChat.prefix()
+					.append(Component.literal("Started trace ").withStyle(ChatFormatting.GREEN))
+					.append(Component.literal(session.getRunId()).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("  "))
+					.append(FuseTickChat.kv("mode", session.getMode().name().toLowerCase(Locale.ROOT), ChatFormatting.AQUA))
+					.append(Component.literal(" "))
+					.append(FuseTickChat.runButton("[Stop]", "/fusetick trace stop", "点击停止录制并保存轨迹", ChatFormatting.RED)), false);
 			return 1;
 		} catch (Exception e) {
-			source.sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+			source.sendFailure(FuseTickChat.error(e.getMessage()));
 			return 0;
 		}
 	}
 
-	private static int toggleAutoCapture(CommandSourceStack source, Boolean targetState) {
+	private static int setAutoCapture(CommandSourceStack source, boolean targetState) {
 		AutoCaptureController auto = FuseTickMod.getAutoCaptureController();
 		if (auto == null) {
-			source.sendFailure(Component.literal("[FuseTick] AutoCaptureController not initialized."));
+			source.sendFailure(FuseTickChat.error("AutoCaptureController not initialized."));
 			return 0;
 		}
-		boolean next = targetState != null ? targetState : !auto.isEnabled();
-		AutoCaptureController.Config cfg = auto.setEnabled(next, source.getLevel().getGameTime());
-		source.sendSuccess(() -> Component.literal(
-				"[FuseTick] Auto-capture -> " + (cfg.enabled() ? "ON (armed)" : "OFF")
-						+ " [keep=" + cfg.maxKeep()
-						+ ", gap=" + cfg.waveGapGt() + "gt"
-						+ ", max=" + cfg.maxDurationGt() + "gt"
-						+ ", quietPre=" + cfg.quietPreGt() + "gt]"), false);
+		AutoCaptureController.Config cfg = auto.setEnabled(targetState, source.getLevel().getGameTime());
+		source.sendSuccess(() -> FuseTickChat.prefix()
+				.append(Component.literal("trace.auto ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+				.append(Component.literal("→ ").withStyle(ChatFormatting.DARK_GRAY))
+				.append(FuseTickChat.stateValue(cfg.enabled() ? "on (armed)" : "off", cfg.enabled()))
+				.append(Component.literal("  "))
+				.append(FuseTickChat.kv("keep", String.valueOf(cfg.maxKeep()), ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("gap", cfg.waveGapGt() + "gt", ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("max", cfg.maxDurationGt() + "gt", ChatFormatting.WHITE)), false);
 		return 1;
 	}
 
@@ -326,20 +469,24 @@ public final class FuseTickCommand {
 	) {
 		AutoCaptureController auto = FuseTickMod.getAutoCaptureController();
 		if (auto == null) {
-			source.sendFailure(Component.literal("[FuseTick] AutoCaptureController not initialized."));
+			source.sendFailure(FuseTickChat.error("AutoCaptureController not initialized."));
 			return 0;
 		}
 		try {
 			AutoCaptureController.Config cfg = auto.configure(maxKeep, waveGapGt, maxDurationGt, quietPreGt);
-			source.sendSuccess(() -> Component.literal(
-					"[FuseTick] Auto-capture config updated [enabled=" + (cfg.enabled() ? "on" : "off")
-							+ ", keep=" + cfg.maxKeep()
-							+ ", gap=" + cfg.waveGapGt() + "gt"
-							+ ", max=" + cfg.maxDurationGt() + "gt"
-							+ ", quietPre=" + cfg.quietPreGt() + "gt]"), false);
+			source.sendSuccess(() -> FuseTickChat.prefix()
+					.append(Component.literal("trace.auto.config ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("updated  ").withStyle(ChatFormatting.GREEN))
+					.append(FuseTickChat.kv("keep", String.valueOf(cfg.maxKeep()), ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("gap", cfg.waveGapGt() + "gt", ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("max", cfg.maxDurationGt() + "gt", ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("quietPre", cfg.quietPreGt() + "gt", ChatFormatting.WHITE)), false);
 			return 1;
 		} catch (Exception e) {
-			source.sendFailure(Component.literal("[FuseTick] " + e.getMessage()));
+			source.sendFailure(FuseTickChat.error(e.getMessage()));
 			return 0;
 		}
 	}
@@ -350,17 +497,25 @@ public final class FuseTickCommand {
 		TraceSession active = tm != null ? tm.getActive() : null;
 		String activeDesc = active != null ? active.getRunId() + " (liveTNT=" + active.getLiveEntityCount() + ")" : "idle";
 		if (auto == null) {
-			source.sendSuccess(() -> Component.literal("[FuseTick] Trace active=" + activeDesc + " | auto=unavailable"), false);
+			source.sendSuccess(() -> FuseTickChat.prefix()
+					.append(FuseTickChat.kv("active", activeDesc, active != null ? ChatFormatting.YELLOW : ChatFormatting.GRAY))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("auto", "unavailable", ChatFormatting.DARK_GRAY)), false);
 			return 1;
 		}
 		AutoCaptureController.Config cfg = auto.getConfig();
-		source.sendSuccess(() -> Component.literal(
-				"[FuseTick] Trace active=" + activeDesc
-						+ " | auto=" + auto.getState().name().toLowerCase()
-						+ " [keep=" + cfg.maxKeep()
-						+ ", gap=" + cfg.waveGapGt() + "gt"
-						+ ", max=" + cfg.maxDurationGt() + "gt"
-						+ ", quietPre=" + cfg.quietPreGt() + "gt]"), false);
+		source.sendSuccess(() -> FuseTickChat.prefix()
+				.append(FuseTickChat.kv("active", activeDesc, active != null ? ChatFormatting.YELLOW : ChatFormatting.GRAY))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.runButton("auto=" + auto.getState().name().toLowerCase(Locale.ROOT),
+						"/fusetick trace auto", "点击查看或切换自动抓拍",
+						cfg.enabled() ? ChatFormatting.GREEN : ChatFormatting.RED))
+				.append(Component.literal("  "))
+				.append(FuseTickChat.kv("keep", String.valueOf(cfg.maxKeep()), ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("gap", cfg.waveGapGt() + "gt", ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("max", cfg.maxDurationGt() + "gt", ChatFormatting.WHITE)), false);
 		return 1;
 	}
 

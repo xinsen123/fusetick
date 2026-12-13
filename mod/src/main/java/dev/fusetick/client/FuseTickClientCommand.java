@@ -5,14 +5,18 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import dev.fusetick.config.FuseTickConfig;
 import dev.fusetick.render.RenderMode;
 import dev.fusetick.render.TraceFileResolver;
 import dev.fusetick.render.TrajectoryData.ColorPolicy;
 import dev.fusetick.render.TrajectoryData.HudInfoMode;
 import dev.fusetick.render.TrajectoryData.MultiRenderScene;
 import dev.fusetick.render.TrajectoryData.TraceLayerSummary;
+import dev.fusetick.ui.FuseTickChat;
+import dev.fusetick.ui.FuseTickChat.OptionChoice;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
@@ -26,7 +30,7 @@ import java.util.concurrent.CompletableFuture;
  *   <li>{@code /ftrender switch <target> [tick|axis]}: switch to a single trace (GT-cluster multi-color; pauses {@code auto}).</li>
  *   <li>{@code /ftrender add <target>}: overlay an additional trace (2+ traces => 1 monochrome color per trace; pauses {@code auto}).</li>
  *   <li>{@code /ftrender delete <loaded|all>}: remove a loaded trace (auto-reverts to cluster-GT mode when 1 remains).</li>
- *   <li>{@code /ftrender clear | mode | info [brief|detail] | auto [on|off] | status}: manage active scene.</li>
+ *   <li>{@code /ftrender clear | mode [tick|axis] | info [brief|detail] | auto [on|off] | status}: inspect or update settings.</li>
  * </ul>
  */
 public final class FuseTickClientCommand {
@@ -38,8 +42,6 @@ public final class FuseTickClientCommand {
 			CommandDispatcher<FabricClientCommandSource> dispatcher,
 			TrajectoryRenderer renderer
 	) {
-		// Dedicated client-only root "/ftrender" so client Brigadier dispatch never
-		// intercepts or blocks server-side "/fusetick ..." subcommands.
 		dispatcher.register(attachRenderSubcommands(ClientCommands.literal("ftrender"), renderer));
 	}
 
@@ -48,6 +50,7 @@ public final class FuseTickClientCommand {
 			TrajectoryRenderer renderer
 	) {
 		return root
+				.executes(ctx -> executeStatus(ctx.getSource(), renderer))
 				.then(buildSwitchNode("switch", renderer))
 				.then(ClientCommands.literal("add")
 						.then(ClientCommands.argument("target", StringArgumentType.word())
@@ -58,6 +61,7 @@ public final class FuseTickClientCommand {
 										StringArgumentType.getString(ctx, "target")))))
 				.then(buildDeleteNode("delete", renderer))
 				.then(ClientCommands.literal("mode")
+						.executes(ctx -> showModeCard(ctx.getSource(), renderer))
 						.then(ClientCommands.argument("mode", StringArgumentType.word())
 								.suggests((ctx, builder) -> suggestModes(builder))
 								.executes(ctx -> executeMode(
@@ -65,7 +69,7 @@ public final class FuseTickClientCommand {
 										renderer,
 										StringArgumentType.getString(ctx, "mode")))))
 				.then(ClientCommands.literal("info")
-						.executes(ctx -> executeInfoToggle(ctx.getSource(), renderer))
+						.executes(ctx -> showInfoCard(ctx.getSource(), renderer))
 						.then(ClientCommands.argument("verbosity", StringArgumentType.word())
 								.suggests((ctx, builder) -> suggestInfoModes(builder))
 								.executes(ctx -> executeInfoSet(
@@ -75,14 +79,12 @@ public final class FuseTickClientCommand {
 				.then(ClientCommands.literal("clear")
 						.executes(ctx -> {
 							renderer.clear();
-							ctx.getSource().sendFeedback(Component.literal("[FuseTick Render] Cleared all rendered trajectories."));
+							ctx.getSource().sendFeedback(FuseTickChat.renderPrefix()
+									.append(Component.literal("Cleared all rendered trajectories.").withStyle(ChatFormatting.GRAY)));
 							return 1;
 						}))
 				.then(ClientCommands.literal("auto")
-						.executes(ctx -> executeAuto(
-								ctx.getSource(),
-								renderer,
-								renderer.isAutoEnabled() ? "off" : "on"))
+						.executes(ctx -> showAutoCard(ctx.getSource(), renderer))
 						.then(ClientCommands.argument("state", StringArgumentType.word())
 								.suggests((ctx, builder) -> suggestOnOff(builder))
 								.executes(ctx -> executeAuto(
@@ -127,6 +129,73 @@ public final class FuseTickClientCommand {
 								StringArgumentType.getString(ctx, "loaded"))));
 	}
 
+	// --- Carpet-style interactive option cards (parameterless queries) ---
+
+	private static int showAutoCard(FabricClientCommandSource source, TrajectoryRenderer renderer) {
+		boolean enabled = renderer.isAutoEnabled();
+		boolean isDefault = enabled == FuseTickConfig.DEFAULT_RENDER.auto();
+		Component extra = Component.literal("Watching: ").withStyle(ChatFormatting.GRAY)
+				.append(Component.literal(renderer.getTracesDir().getFileName().toString()).withStyle(ChatFormatting.WHITE))
+				.append(Component.literal(" (persisted)").withStyle(ChatFormatting.DARK_GRAY));
+		source.sendFeedback(FuseTickChat.optionCard(
+				"render.auto",
+				"自动监测新轨迹并刷新 3D 渲染（手动 switch/add 时自动暂停）",
+				List.of("render", "auto"),
+				enabled ? "on" : "off",
+				enabled ? ChatFormatting.GREEN : ChatFormatting.RED,
+				isDefault,
+				List.of(
+						new OptionChoice("on", "/ftrender auto on", "开启自动追踪最新轨迹", enabled),
+						new OptionChoice("off", "/ftrender auto off", "关闭自动追踪", !enabled)
+				),
+				extra
+		));
+		return 1;
+	}
+
+	private static int showModeCard(FabricClientCommandSource source, TrajectoryRenderer renderer) {
+		RenderMode current = renderer.getMode();
+		boolean isDefault = current == FuseTickConfig.DEFAULT_RENDER.mode();
+		source.sendFeedback(FuseTickChat.optionCard(
+				"render.mode",
+				"3D 轨迹连线绘制模式：tick 按逐刻直线连接，axis 按 X/Y/Z 轴向折线分解",
+				List.of("render", "display"),
+				current.cliName(),
+				ChatFormatting.AQUA,
+				isDefault,
+				List.of(
+						new OptionChoice("tick", "/ftrender mode tick", "逐刻直线模式（默认）", current == RenderMode.TICK),
+						new OptionChoice("axis", "/ftrender mode axis", "轴向分解折线模式", current == RenderMode.AXIS)
+				),
+				null
+		));
+		return 1;
+	}
+
+	private static int showInfoCard(FabricClientCommandSource source, TrajectoryRenderer renderer) {
+		HudInfoMode current = renderer.getInfoMode();
+		boolean isDefault = current == FuseTickConfig.DEFAULT_RENDER.infoMode();
+		String detailHint = current == HudInfoMode.BRIEF
+				? "brief: 整数/2位小数（相对 GT、坐标与动量概览）"
+				: "detail: 6位完整精度（相对 GT + 世界刻、引信、位移、动量、冲量 dv 与碰撞轴）";
+		source.sendFeedback(FuseTickChat.optionCard(
+				"render.info",
+				"准星悬停 HUD 信息面板的显示详略程度",
+				List.of("render", "hud"),
+				current.cliName(),
+				ChatFormatting.AQUA,
+				isDefault,
+				List.of(
+						new OptionChoice("brief", "/ftrender info brief", "切换到简略模式", current == HudInfoMode.BRIEF),
+						new OptionChoice("detail", "/ftrender info detail", "切换到详细模式", current == HudInfoMode.DETAIL)
+				),
+				Component.literal(detailHint).withStyle(ChatFormatting.DARK_GRAY)
+		));
+		return 1;
+	}
+
+	// --- Mutating commands ---
+
 	private static int executeSwitch(
 			FabricClientCommandSource source,
 			TrajectoryRenderer renderer,
@@ -138,21 +207,27 @@ public final class FuseTickClientCommand {
 			RenderMode parsedMode = rawMode != null ? RenderMode.parseStrict(rawMode) : null;
 			TraceLayerSummary summary = renderer.switchTrace(target, parsedMode);
 			MultiRenderScene scene = renderer.getCurrentMultiScene();
-			String autoNote = wasAuto && !renderer.isAutoEnabled() ? ", auto=off" : "";
-			MutableComponent msg = Component.literal("[FuseTick Render] Switched to ")
-					.append(coloredBadge(summary.traceKey(), summary.displayColor()))
-					.append(Component.literal(
-							" [single · spawn-GT colors=" + summary.distinctClusterColorCount()
-									+ ", mode=" + renderer.getMode().cliName()
-									+ ", info=" + renderer.getInfoMode().cliName()
-									+ ", tracks=" + (summary.warheadTrackCount() + summary.propellantTrackCount())
-									+ ", explosions=" + summary.explosionCount()
-									+ ", lines=" + (scene != null ? scene.lines().size() : 0)
-									+ autoNote + "]"));
+			MutableComponent msg = FuseTickChat.renderPrefix()
+					.append(Component.literal("Switched ").withStyle(ChatFormatting.GRAY))
+					.append(FuseTickChat.coloredDotBadge(summary.traceKey(), summary.displayColor()))
+					.append(Component.literal("  "))
+					.append(FuseTickChat.kv("colors", String.valueOf(summary.distinctClusterColorCount()), ChatFormatting.AQUA))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("mode", renderer.getMode().cliName(), ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("tracks", String.valueOf(summary.warheadTrackCount() + summary.propellantTrackCount()), ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("explosions", String.valueOf(summary.explosionCount()), ChatFormatting.GOLD))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("lines", String.valueOf(scene != null ? scene.lines().size() : 0), ChatFormatting.GRAY));
+			if (wasAuto && !renderer.isAutoEnabled()) {
+				msg.append(Component.literal(" "))
+						.append(Component.literal("[auto paused]").withStyle(ChatFormatting.YELLOW));
+			}
 			source.sendFeedback(msg);
 			return 1;
 		} catch (Exception e) {
-			source.sendError(Component.literal("[FuseTick Render] " + e.getMessage()));
+			source.sendError(FuseTickChat.renderError(e.getMessage()));
 			return 0;
 		}
 	}
@@ -168,21 +243,26 @@ public final class FuseTickClientCommand {
 			MultiRenderScene scene = renderer.getCurrentMultiScene();
 			int count = scene != null ? scene.layers().size() : 1;
 			String schemeDesc = (scene != null && scene.colorPolicy() == ColorPolicy.MONOCHROME_PER_TRACE)
-					? "multi · 1 color/trace (" + count + " loaded)"
-					: "single · GT-cluster colors=" + added.distinctClusterColorCount();
-			String autoNote = wasAuto && !renderer.isAutoEnabled() ? ", auto=off" : "";
+					? "multi (" + count + ")"
+					: "single";
 
-			MutableComponent msg = Component.literal("[FuseTick Render] Added ")
-					.append(coloredBadge(added.traceKey(), added.displayColor()))
-					.append(Component.literal(
-							" [" + schemeDesc
-									+ ", tracks=" + (added.warheadTrackCount() + added.propellantTrackCount())
-									+ ", explosions=" + added.explosionCount()
-									+ autoNote + "]"));
+			MutableComponent msg = FuseTickChat.renderPrefix()
+					.append(Component.literal("Added ").withStyle(ChatFormatting.GRAY))
+					.append(FuseTickChat.coloredDotBadge(added.traceKey(), added.displayColor()))
+					.append(Component.literal("  "))
+					.append(FuseTickChat.kv("scheme", schemeDesc, ChatFormatting.AQUA))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("tracks", String.valueOf(added.warheadTrackCount() + added.propellantTrackCount()), ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("explosions", String.valueOf(added.explosionCount()), ChatFormatting.GOLD));
+			if (wasAuto && !renderer.isAutoEnabled()) {
+				msg.append(Component.literal(" "))
+						.append(Component.literal("[auto paused]").withStyle(ChatFormatting.YELLOW));
+			}
 			source.sendFeedback(msg);
 			return 1;
 		} catch (Exception e) {
-			source.sendError(Component.literal("[FuseTick Render] " + e.getMessage()));
+			source.sendError(FuseTickChat.renderError(e.getMessage()));
 			return 0;
 		}
 	}
@@ -194,22 +274,26 @@ public final class FuseTickClientCommand {
 	) {
 		String removed = renderer.deleteTrace(target);
 		if (removed == null) {
-			source.sendError(Component.literal(
-					"[FuseTick Render] No loaded trace matched '" + target
-							+ "' (loaded: " + renderer.getLoadedTraceKeys() + ")."));
+			source.sendError(FuseTickChat.renderError(
+					"No loaded trace matched '" + target + "' (loaded: " + renderer.getLoadedTraceKeys() + ")."));
 			return 0;
 		}
 		if ("all".equals(removed) || renderer.getLoadedCount() == 0) {
-			source.sendFeedback(Component.literal("[FuseTick Render] Deleted '" + removed + "' — no traces remaining."));
+			source.sendFeedback(FuseTickChat.renderPrefix()
+					.append(Component.literal("Deleted ").withStyle(ChatFormatting.GRAY))
+					.append(Component.literal(removed).withStyle(ChatFormatting.YELLOW))
+					.append(Component.literal(" — no traces remaining.").withStyle(ChatFormatting.DARK_GRAY)));
 			return 1;
 		}
 
 		MultiRenderScene scene = renderer.getCurrentMultiScene();
 		String policyNote = (scene != null && scene.colorPolicy() == ColorPolicy.BY_CLUSTER_GT)
-				? "1 trace left -> reverted to GT-cluster multi-color"
-				: renderer.getLoadedCount() + " traces remaining (monochrome per trace)";
-		source.sendFeedback(Component.literal(
-				"[FuseTick Render] Deleted '" + removed + "' (" + policyNote + ")."));
+				? "1 left → reverted to spawn-GT colors"
+				: renderer.getLoadedCount() + " traces remaining";
+		source.sendFeedback(FuseTickChat.renderPrefix()
+				.append(Component.literal("Deleted ").withStyle(ChatFormatting.GRAY))
+				.append(Component.literal(removed).withStyle(ChatFormatting.YELLOW))
+				.append(Component.literal(" (" + policyNote + ")").withStyle(ChatFormatting.DARK_GRAY)));
 		return 1;
 	}
 
@@ -221,29 +305,22 @@ public final class FuseTickClientCommand {
 		try {
 			RenderMode newMode = RenderMode.parseStrict(rawMode);
 			MultiRenderScene scene = renderer.setMode(newMode);
+			MutableComponent msg = FuseTickChat.renderPrefix()
+					.append(Component.literal("render.mode ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("→ ").withStyle(ChatFormatting.DARK_GRAY))
+					.append(Component.literal(newMode.cliName()).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
 			if (scene != null && !scene.layers().isEmpty()) {
-				source.sendFeedback(Component.literal(
-						"[FuseTick Render] Mode -> " + newMode.cliName()
-								+ " (loaded=" + scene.layers().size()
-								+ ", lines=" + scene.lines().size() + ")"));
-			} else {
-				source.sendFeedback(Component.literal(
-						"[FuseTick Render] Mode -> " + newMode.cliName() + " (no trace loaded yet)."));
+				msg.append(Component.literal("  "))
+						.append(FuseTickChat.kv("loaded", String.valueOf(scene.layers().size()), ChatFormatting.WHITE))
+						.append(FuseTickChat.sep())
+						.append(FuseTickChat.kv("lines", String.valueOf(scene.lines().size()), ChatFormatting.GRAY));
 			}
+			source.sendFeedback(msg);
 			return 1;
 		} catch (Exception e) {
-			source.sendError(Component.literal("[FuseTick Render] " + e.getMessage()));
+			source.sendError(FuseTickChat.renderError(e.getMessage()));
 			return 0;
 		}
-	}
-
-	private static int executeInfoToggle(
-			FabricClientCommandSource source,
-			TrajectoryRenderer renderer
-	) {
-		HudInfoMode updated = renderer.toggleInfoMode();
-		sendInfoFeedback(source, updated);
-		return 1;
 	}
 
 	private static int executeInfoSet(
@@ -253,19 +330,19 @@ public final class FuseTickClientCommand {
 	) {
 		try {
 			HudInfoMode updated = renderer.setInfoMode(HudInfoMode.parseStrict(rawVerbosity));
-			sendInfoFeedback(source, updated);
+			String desc = updated == HudInfoMode.BRIEF
+					? "整数/最多 2 位小数"
+					: "6 位完整精度 + 冲量 dv 与碰撞轴";
+			source.sendFeedback(FuseTickChat.renderPrefix()
+					.append(Component.literal("render.info ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("→ ").withStyle(ChatFormatting.DARK_GRAY))
+					.append(Component.literal(updated.cliName()).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+					.append(Component.literal(" (" + desc + ")").withStyle(ChatFormatting.GRAY)));
 			return 1;
 		} catch (Exception e) {
-			source.sendError(Component.literal("[FuseTick Render] " + e.getMessage()));
+			source.sendError(FuseTickChat.renderError(e.getMessage()));
 			return 0;
 		}
-	}
-
-	private static void sendInfoFeedback(FabricClientCommandSource source, HudInfoMode mode) {
-		String desc = mode == HudInfoMode.BRIEF
-				? "brief (整数/最多 2 位小数：相对 GT 0、坐标与动量概览)"
-				: "detail (完整 6 位小数：相对 GT 0 + 世界刻、引信、累计位移、动量、冲量 dv 与碰撞轴)";
-		source.sendFeedback(Component.literal("[FuseTick Render] Hover HUD info -> " + desc));
 	}
 
 	private static int executeAuto(
@@ -276,55 +353,77 @@ public final class FuseTickClientCommand {
 		String s = rawState == null ? "" : rawState.trim().toLowerCase(Locale.ROOT);
 		if ("on".equals(s) || "true".equals(s)) {
 			renderer.setAutoEnabled(true);
-			source.sendFeedback(Component.literal(
-					"[FuseTick Render] Auto-refresh ON (watching " + renderer.getTracesDir() + ")."));
+			source.sendFeedback(FuseTickChat.renderPrefix()
+					.append(Component.literal("render.auto ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("→ ").withStyle(ChatFormatting.DARK_GRAY))
+					.append(FuseTickChat.stateValue("on", true))
+					.append(Component.literal("  watching " + renderer.getTracesDir().getFileName()).withStyle(ChatFormatting.GRAY)));
 			return 1;
 		}
 		if ("off".equals(s) || "false".equals(s)) {
 			renderer.setAutoEnabled(false);
-			source.sendFeedback(Component.literal("[FuseTick Render] Auto-refresh OFF."));
+			source.sendFeedback(FuseTickChat.renderPrefix()
+					.append(Component.literal("render.auto ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("→ ").withStyle(ChatFormatting.DARK_GRAY))
+					.append(FuseTickChat.stateValue("off", false)));
 			return 1;
 		}
-		source.sendError(Component.literal("[FuseTick Render] Invalid auto state '" + rawState + "' (expected 'on' or 'off')."));
+		source.sendError(FuseTickChat.renderError("Invalid auto state '" + rawState + "' (expected 'on' or 'off')."));
 		return 0;
 	}
 
 	private static int executeStatus(FabricClientCommandSource source, TrajectoryRenderer renderer) {
 		MultiRenderScene scene = renderer.getCurrentMultiScene();
+		boolean auto = renderer.isAutoEnabled();
+		RenderMode mode = renderer.getMode();
+		HudInfoMode info = renderer.getInfoMode();
+
+		MutableComponent panel = Component.empty();
+		panel.append(Component.literal("FuseTick Render").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+				.append(Component.literal("  [settings persisted]").withStyle(ChatFormatting.DARK_GRAY));
+
+		// Settings row with clickable inspection shortcuts
+		panel.append(Component.literal("\n"))
+				.append(Component.literal("Settings: ").withStyle(ChatFormatting.GRAY))
+				.append(FuseTickChat.runButton("mode=" + mode.cliName(), "/ftrender mode", "点击查看或切换连线模式", ChatFormatting.AQUA))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.runButton("info=" + info.cliName(), "/ftrender info", "点击查看或切换 HUD 详略", ChatFormatting.AQUA))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.runButton("auto=" + (auto ? "on" : "off"), "/ftrender auto", "点击查看或切换自动刷新",
+						auto ? ChatFormatting.GREEN : ChatFormatting.RED));
+
 		if (scene == null || scene.layers().isEmpty()) {
-			source.sendFeedback(Component.literal(
-					"[FuseTick Render] mode=" + renderer.getMode().cliName()
-							+ " | info=" + renderer.getInfoMode().cliName()
-							+ " | auto=" + (renderer.isAutoEnabled() ? "on" : "off")
-							+ " | loaded=none"));
+			panel.append(Component.literal("\n"))
+					.append(Component.literal("Loaded: ").withStyle(ChatFormatting.GRAY))
+					.append(Component.literal("none").withStyle(ChatFormatting.DARK_GRAY));
+			source.sendFeedback(panel);
 			return 1;
 		}
 
 		String policyLabel = scene.colorPolicy() == ColorPolicy.MONOCHROME_PER_TRACE
-				? "multi-monochrome (" + scene.layers().size() + " traces)"
-				: "single-cluster-gt";
-		source.sendFeedback(Component.literal(
-				"[FuseTick Render] mode=" + renderer.getMode().cliName()
-						+ " | info=" + renderer.getInfoMode().cliName()
-						+ " | auto=" + (renderer.isAutoEnabled() ? "on" : "off")
-						+ " | scheme=" + policyLabel
-						+ " | totalLines=" + scene.lines().size()));
+				? "multi-monochrome (" + scene.layers().size() + ")"
+				: "single-spawn-gt";
+		panel.append(Component.literal("\n"))
+				.append(Component.literal("Scene: ").withStyle(ChatFormatting.GRAY))
+				.append(Component.literal(policyLabel).withStyle(ChatFormatting.WHITE))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.kv("lines", String.valueOf(scene.lines().size()), ChatFormatting.GRAY))
+				.append(Component.literal("  "))
+				.append(FuseTickChat.runButton("[Clear All]", "/ftrender clear", "清空当前全部 3D 轨迹", ChatFormatting.RED));
 
 		for (TraceLayerSummary layer : scene.layers()) {
-			MutableComponent line = Component.literal("  ")
-					.append(coloredBadge(layer.traceKey(), layer.displayColor()))
-					.append(Component.literal(" (" + TrajectoryRenderer.formatColorHex(layer.displayColor())
-							+ ", tracks=" + (layer.warheadTrackCount() + layer.propellantTrackCount())
-							+ ", explosions=" + layer.explosionCount()
-							+ ", runId=" + layer.runId() + ")"));
-			source.sendFeedback(line);
+			panel.append(Component.literal("\n  "))
+					.append(FuseTickChat.coloredDotBadge(layer.traceKey(), layer.displayColor()))
+					.append(Component.literal("  "))
+					.append(FuseTickChat.kv("tracks", String.valueOf(layer.warheadTrackCount() + layer.propellantTrackCount()), ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("explosions", String.valueOf(layer.explosionCount()), ChatFormatting.GOLD))
+					.append(Component.literal(" "))
+					.append(FuseTickChat.runButton("[×]", "/ftrender delete " + layer.traceKey(),
+							"移除轨迹 " + layer.traceKey(), ChatFormatting.RED));
 		}
+		source.sendFeedback(panel);
 		return 1;
-	}
-
-	private static MutableComponent coloredBadge(String label, int argbColor) {
-		int rgb = argbColor & 0xFFFFFF;
-		return Component.literal("● " + label).withStyle(style -> style.withColor(rgb));
 	}
 
 	private static CompletableFuture<Suggestions> suggestLoadTargets(
