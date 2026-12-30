@@ -27,7 +27,8 @@ public final class FuseTickConfig {
 	public static final RenderSettings DEFAULT_RENDER = new RenderSettings(
 			RenderMode.TICK,
 			HudInfoMode.BRIEF,
-			false
+			false,
+			true
 	);
 
 	public static final AutoCaptureSettings DEFAULT_AUTO_CAPTURE = new AutoCaptureSettings(
@@ -38,7 +39,7 @@ public final class FuseTickConfig {
 			AutoCaptureController.DEFAULT_QUIET_PRE_GT
 	);
 
-	public record RenderSettings(RenderMode mode, HudInfoMode infoMode, boolean auto) {}
+	public record RenderSettings(RenderMode mode, HudInfoMode infoMode, boolean auto, boolean emLabels) {}
 
 	public record AutoCaptureSettings(
 			boolean enabled,
@@ -58,6 +59,7 @@ public final class FuseTickConfig {
 		String mode = DEFAULT_RENDER.mode().cliName();
 		String infoMode = DEFAULT_RENDER.infoMode().cliName();
 		Boolean auto = DEFAULT_RENDER.auto();
+		Boolean emLabels = DEFAULT_RENDER.emLabels();
 	}
 
 	private static final class RawAutoCapture {
@@ -89,11 +91,12 @@ public final class FuseTickConfig {
 		return autoCaptureSettings;
 	}
 
-	public synchronized void updateRenderSettings(RenderMode mode, HudInfoMode infoMode, boolean auto) {
+	public synchronized void updateRenderSettings(RenderMode mode, HudInfoMode infoMode, boolean auto, boolean emLabels) {
 		RenderSettings next = new RenderSettings(
 				mode != null ? mode : DEFAULT_RENDER.mode(),
 				infoMode != null ? infoMode : DEFAULT_RENDER.infoMode(),
-				auto
+				auto,
+				emLabels
 		);
 		if (next.equals(this.renderSettings)) {
 			return;
@@ -141,7 +144,8 @@ public final class FuseTickConfig {
 			RenderMode mode = parseRenderModeOrDefault(rr.mode);
 			HudInfoMode infoMode = parseInfoModeOrDefault(rr.infoMode);
 			boolean renderAuto = rr.auto != null ? rr.auto : DEFAULT_RENDER.auto();
-			this.renderSettings = new RenderSettings(mode, infoMode, renderAuto);
+			boolean emLabels = rr.emLabels != null ? rr.emLabels : DEFAULT_RENDER.emLabels();
+			this.renderSettings = new RenderSettings(mode, infoMode, renderAuto, emLabels);
 
 			RawAutoCapture ra = raw.autoCapture != null ? raw.autoCapture : new RawAutoCapture();
 			this.autoCaptureSettings = new AutoCaptureSettings(
@@ -171,6 +175,7 @@ public final class FuseTickConfig {
 		raw.render.mode = renderSettings.mode().cliName();
 		raw.render.infoMode = renderSettings.infoMode().cliName();
 		raw.render.auto = renderSettings.auto();
+		raw.render.emLabels = renderSettings.emLabels();
 
 		raw.autoCapture.enabled = autoCaptureSettings.enabled();
 		raw.autoCapture.maxKeep = autoCaptureSettings.maxKeep();

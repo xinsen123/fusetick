@@ -8,6 +8,7 @@ import dev.fusetick.render.TrajectoryData.CollisionStep;
 import dev.fusetick.render.TrajectoryData.ColorPolicy;
 import dev.fusetick.render.TrajectoryData.EntityRole;
 import dev.fusetick.render.TrajectoryData.EntityTrack;
+import dev.fusetick.render.TrajectoryData.ExplosionLabel;
 import dev.fusetick.render.TrajectoryData.ExplosionPoint;
 import dev.fusetick.render.TrajectoryData.LineSegment;
 import dev.fusetick.render.TrajectoryData.MultiRenderScene;
@@ -100,6 +101,7 @@ public final class TrajectoryBuilder {
 	public static final int COLOR_WARHEAD_NODE = 0xFFFFFFFF;
 	public static final int COLOR_COLLISION = 0xFFFFFF00;
 	public static final int COLOR_EXPLOSION = 0xFFFF2222;
+	public static final int COLOR_EM_LABEL = 0xFFFFE066;
 	public static final int COLOR_AXIS_Y_LEG = 0xFF22FF66;
 	public static final int COLOR_AXIS_XZ_LEG = 0xFFFFDD22;
 	public static final int COLOR_AXIS_REQUESTED = 0xDDFF33FF;
@@ -158,7 +160,11 @@ public final class TrajectoryBuilder {
 
 	public static ParsedTrace parseLines(Iterable<String> lines, String runId, Path sourceFile) {
 		Map<Integer, TrackAccumulator> accByEntity = new LinkedHashMap<>();
-		Map<String, ExplosionAccumulator> explosionsByKey = new LinkedHashMap<>();
+		List<ExplosionAccumulator> explosionRuns = new ArrayList<>();
+		Map<Long, Integer> tickOrderCursor = new HashMap<>();
+		Map<Long, Integer> tickWaveCursor = new HashMap<>();
+		ExplosionAccumulator lastExplosionRun = null;
+		String lastExplosionKey = null;
 		int eventCount = 0;
 		int malformed = 0;
 		long syntheticSeq = 0L;
@@ -186,12 +192,44 @@ public final class TrajectoryBuilder {
 				if (isValidVec3(ev.pos)) {
 					Vec3d pos = vec(ev.pos);
 					double radius = ev.radius != null ? ev.radius : 4.0;
-					int count = ev.explosionCount != null ? ev.explosionCount : (ev.count != null ? ev.count : 1);
-					String key = ev.tick + "|" + Math.round(pos.x() * 1000.0) + "|"
+					int rawCount = ev.explosionCount != null ? ev.explosionCount : (ev.count != null ? ev.count : 1);
+					int count = Math.max(1, rawCount);
+					String posKey = ev.tick + "|" + Math.round(pos.x() * 1000.0) + "|"
 							+ Math.round(pos.y() * 1000.0) + "|" + Math.round(pos.z() * 1000.0);
-					ExplosionAccumulator ea = explosionsByKey.computeIfAbsent(key,
-							k -> new ExplosionAccumulator(ev.tick, pos, radius));
-					ea.count += count;
+
+					int prevOrder = tickOrderCursor.getOrDefault(ev.tick, 0);
+					int orderStart = ev.emOrder != null ? ev.emOrder : (prevOrder + 1);
+					int orderEnd = ev.emOrderEnd != null ? ev.emOrderEnd : (orderStart + count - 1);
+					tickOrderCursor.put(ev.tick, Math.max(prevOrder, orderEnd));
+
+					Integer srcMin = ev.sourceEntityIdMin != null
+							? ev.sourceEntityIdMin
+							: (ev.entityIdMin != null && ev.entityIdMin >= 0 ? ev.entityIdMin : ev.sourceEntityId);
+					Integer srcMax = ev.sourceEntityIdMax != null
+							? ev.sourceEntityIdMax
+							: (ev.entityIdMax != null && ev.entityIdMax >= 0 ? ev.entityIdMax : ev.sourceEntityId);
+
+					boolean sameWave = lastExplosionRun != null
+							&& lastExplosionRun.tick == ev.tick
+							&& posKey.equals(lastExplosionKey)
+							&& (ev.emWave == null || ev.emWave.intValue() == lastExplosionRun.emWave);
+
+					if (sameWave) {
+						lastExplosionRun.count += count;
+						lastExplosionRun.emOrderEnd = Math.max(lastExplosionRun.emOrderEnd, orderEnd);
+						lastExplosionRun.mergeSourceIds(srcMin, srcMax);
+					} else {
+						int nextWave = ev.emWave != null
+								? ev.emWave
+								: (tickWaveCursor.getOrDefault(ev.tick, 0) + 1);
+						tickWaveCursor.put(ev.tick, Math.max(tickWaveCursor.getOrDefault(ev.tick, 0), nextWave));
+						ExplosionAccumulator ea = new ExplosionAccumulator(ev.tick, pos, radius, nextWave, orderStart, orderEnd);
+						ea.count = count;
+						ea.mergeSourceIds(srcMin, srcMax);
+						explosionRuns.add(ea);
+						lastExplosionRun = ea;
+						lastExplosionKey = posKey;
+					}
 				}
 				continue;
 			}
@@ -264,10 +302,19 @@ public final class TrajectoryBuilder {
 			}
 		}
 
-		List<ExplosionPoint> explosions = new ArrayList<>(explosionsByKey.size());
+		Map<Long, Integer> waveCountByTick = new HashMap<>();
+		for (ExplosionAccumulator ea : explosionRuns) {
+			waveCountByTick.merge(ea.tick, 1, Integer::sum);
+		}
+		List<ExplosionPoint> explosions = new ArrayList<>(explosionRuns.size());
 		long minExplosionTick = Long.MAX_VALUE;
-		for (ExplosionAccumulator ea : explosionsByKey.values()) {
-			ExplosionPoint ep = new ExplosionPoint(ea.tick, ea.pos, ea.radius, ea.count);
+		for (ExplosionAccumulator ea : explosionRuns) {
+			int waveTotal = Math.max(ea.emWave, waveCountByTick.getOrDefault(ea.tick, 1));
+			ExplosionPoint ep = new ExplosionPoint(
+					ea.tick, ea.pos, ea.radius, ea.count,
+					ea.emWave, waveTotal, ea.emOrderStart, ea.emOrderEnd,
+					ea.sourceEntityIdMin, ea.sourceEntityIdMax
+			);
 			explosions.add(ep);
 			if (ep.tick() < minExplosionTick) {
 				minExplosionTick = ep.tick();
@@ -430,6 +477,9 @@ public final class TrajectoryBuilder {
 		List<PointMarker> allPoints = new ArrayList<>();
 		List<TraceLayerSummary> summaries = new ArrayList<>(inputs.size());
 		List<TracePickGroup> pickGroups = new ArrayList<>(inputs.size());
+		List<ExplosionLabel> explosionLabels = new ArrayList<>();
+		// Track vertical label stacking across all layers & ticks for identical quantized spots
+		Map<String, Integer> verticalStackByPos = new HashMap<>();
 
 		for (TraceLayerInput input : inputs) {
 			ParsedTrace trace = input.trace();
@@ -555,8 +605,16 @@ public final class TrajectoryBuilder {
 			}
 
 			int expColor = policy == ColorPolicy.MONOCHROME_PER_TRACE ? monoColor : COLOR_EXPLOSION;
+			int emLabelColor = policy == ColorPolicy.MONOCHROME_PER_TRACE
+					? TrajectoryHudFormatter.ensureReadableOnDark(monoColor | 0xFF000000)
+					: COLOR_EM_LABEL;
+			Map<String, List<ExplosionPoint>> labelClustersBySpot = new LinkedHashMap<>();
+			Set<String> drawnExplosionSpots = new HashSet<>();
 			for (ExplosionPoint exp : trace.explosions()) {
-				appendExplosionMarker(exp.pos(), expColor, allLines, allPoints, boundsAcc);
+				String quantizedSpot = quantizeCoOrbital(exp.pos());
+				if (drawnExplosionSpots.add(quantizedSpot)) {
+					appendExplosionMarker(exp.pos(), expColor, allLines, allPoints, boundsAcc);
+				}
 				pickables.add(new PickableElement(
 						traceKey,
 						trace.runId(),
@@ -579,7 +637,50 @@ public final class TrajectoryBuilder {
 						null,
 						"",
 						"",
-						exp.radius()
+						exp.radius(),
+						exp.emWave(),
+						exp.emWaveTotal(),
+						exp.emOrderStart(),
+						exp.emOrderEnd(),
+						exp.sourceEntityIdMin(),
+						exp.sourceEntityIdMax()
+				));
+				if (exp.emWaveTotal() >= 2 && exp.emWave() > 0) {
+					String spotKey = exp.tick() + "|" + quantizedSpot;
+					labelClustersBySpot.computeIfAbsent(spotKey, k -> new ArrayList<>()).add(exp);
+				}
+			}
+			// Detect spots that receive explosions across multiple ticks within this trace
+			Map<String, Set<Long>> ticksPerLabelSpot = new HashMap<>();
+			for (List<ExplosionPoint> spotWaves : labelClustersBySpot.values()) {
+				ExplosionPoint first = spotWaves.getFirst();
+				ticksPerLabelSpot.computeIfAbsent(quantizeCoOrbital(first.pos()), k -> new HashSet<>()).add(first.tick());
+			}
+			// Stack labels slightly when different ticks or overlaid traces explode at the exact same quantized spot
+			for (List<ExplosionPoint> spotWaves : labelClustersBySpot.values()) {
+				ExplosionPoint first = spotWaves.getFirst();
+				String posOnlyKey = quantizeCoOrbital(first.pos());
+				int stackIdx = verticalStackByPos.merge(posOnlyKey, 1, Integer::sum) - 1;
+				StringBuilder lblText = new StringBuilder(24);
+				int waveCount = spotWaves.size();
+				int shown = waveCount > 4 ? 3 : waveCount;
+				for (int i = 0; i < shown; i++) {
+					if (i > 0) lblText.append(',');
+					lblText.append('#').append(spotWaves.get(i).emWave());
+				}
+				if (waveCount > 4) {
+					lblText.append(",+").append(waveCount - shown);
+				}
+				long relTick = first.tick() - baseTick;
+				if (ticksPerLabelSpot.getOrDefault(posOnlyKey, Set.of()).size() > 1) {
+					lblText.append(" GT").append(relTick);
+				}
+				Vec3d labelPos = first.pos().add(0.0, 0.42 + stackIdx * 0.28, 0.0);
+				explosionLabels.add(new ExplosionLabel(
+						labelPos,
+						lblText.toString(),
+						emLabelColor,
+						relTick
 				));
 			}
 
@@ -617,7 +718,8 @@ public final class TrajectoryBuilder {
 				List.copyOf(summaries),
 				List.copyOf(allLines),
 				List.copyOf(allPoints),
-				List.copyOf(pickGroups)
+				List.copyOf(pickGroups),
+				List.copyOf(explosionLabels)
 		);
 	}
 
@@ -1153,12 +1255,33 @@ public final class TrajectoryBuilder {
 		final long tick;
 		final Vec3d pos;
 		final double radius;
+		final int emWave;
+		final int emOrderStart;
+		int emOrderEnd;
 		int count;
+		Integer sourceEntityIdMin;
+		Integer sourceEntityIdMax;
 
-		ExplosionAccumulator(long tick, Vec3d pos, double radius) {
+		ExplosionAccumulator(long tick, Vec3d pos, double radius, int emWave, int emOrderStart, int emOrderEnd) {
 			this.tick = tick;
 			this.pos = pos;
 			this.radius = radius;
+			this.emWave = emWave;
+			this.emOrderStart = emOrderStart;
+			this.emOrderEnd = emOrderEnd;
+		}
+
+		void mergeSourceIds(Integer minId, Integer maxId) {
+			if (minId != null) {
+				if (this.sourceEntityIdMin == null || minId < this.sourceEntityIdMin) {
+					this.sourceEntityIdMin = minId;
+				}
+			}
+			if (maxId != null) {
+				if (this.sourceEntityIdMax == null || maxId > this.sourceEntityIdMax) {
+					this.sourceEntityIdMax = maxId;
+				}
+			}
 		}
 	}
 

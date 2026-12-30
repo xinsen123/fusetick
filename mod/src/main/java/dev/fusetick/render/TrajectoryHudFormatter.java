@@ -43,6 +43,9 @@ public final class TrajectoryHudFormatter {
 		if (hit == null) {
 			return "";
 		}
+		if (hit.category() == Category.EXPLOSION_MARKER && hit.emWave() > 0 && hit.emWaveTotal() > 1) {
+			return hit.traceKey() + " · GT " + hit.relHitTick() + " · EM #" + hit.emWave() + "/" + hit.emWaveTotal();
+		}
 		return hit.traceKey() + " · GT " + hit.relHitTick();
 	}
 
@@ -70,13 +73,19 @@ public final class TrajectoryHudFormatter {
 			int opaqueAccent,
 			int readableTitle
 	) {
-		List<HudRow> rows = new ArrayList<>(3);
+		List<HudRow> rows = new ArrayList<>(4);
 		Vec3d pos = hit.samplePos() != null ? hit.samplePos() : hit.worldHitPos();
 		double radius = hit.explosionRadius() > 0.0 ? hit.explosionRadius() : 4.0;
+		String emBrief = formatEmOrderBrief(hit);
 
 		if (mode == HudInfoMode.BRIEF) {
-			String badge = "爆炸 ×" + hit.count();
+			String badge = hit.emWave() > 0 && hit.emWaveTotal() > 1
+					? "爆炸 #" + hit.emWave() + "/" + hit.emWaveTotal() + " ×" + hit.count()
+					: "爆炸 ×" + hit.count();
 			rows.add(new HudRow("时刻", "GT " + hit.relHitTick(), COLOR_VALUE_TICK));
+			if (emBrief != null) {
+				rows.add(new HudRow("EM序", emBrief, COLOR_VALUE_IMPULSE));
+			}
 			rows.add(new HudRow(
 					"爆心",
 					fmtVecBrief(pos, 2) + "  (r=" + fmtBriefNumber(radius, 1) + ")",
@@ -85,12 +94,18 @@ public final class TrajectoryHudFormatter {
 			return new HudCard(hit.traceKey(), badge, opaqueAccent, readableTitle, List.copyOf(rows));
 		}
 
-		String badge = "爆炸 ×" + hit.count() + " · 详细";
+		String badge = hit.emWave() > 0 && hit.emWaveTotal() > 1
+				? "爆炸 #" + hit.emWave() + "/" + hit.emWaveTotal() + " ×" + hit.count() + " · 详细"
+				: "爆炸 ×" + hit.count() + " · 详细";
 		rows.add(new HudRow(
 				"时刻",
 				"GT " + hit.relHitTick() + "  (世界刻 " + hit.hitTick() + " · 零点 " + hit.baseTick() + ")",
 				COLOR_VALUE_TICK
 		));
+		String emDetail = formatEmOrderDetail(hit);
+		if (emDetail != null) {
+			rows.add(new HudRow("EM序", emDetail, COLOR_VALUE_IMPULSE));
+		}
 		rows.add(new HudRow("爆心", fmtVecFixed(pos, 6), COLOR_VALUE_PRIMARY));
 		rows.add(new HudRow(
 				"参数",
@@ -98,6 +113,38 @@ public final class TrajectoryHudFormatter {
 				COLOR_VALUE_MUTED
 		));
 		return new HudCard(hit.traceKey(), badge, opaqueAccent, readableTitle, List.copyOf(rows));
+	}
+
+	private static String formatEmOrderBrief(HoverHit hit) {
+		if (hit.emWave() <= 0) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder(32);
+		sb.append('#').append(hit.emWave());
+		if (hit.emWaveTotal() > 1) {
+			sb.append('/').append(hit.emWaveTotal());
+		}
+		if (hit.emOrderStart() > 0) {
+			sb.append(" · 颗序 ").append(hit.emOrderStart());
+			if (hit.emOrderEnd() > hit.emOrderStart()) {
+				sb.append('~').append(hit.emOrderEnd());
+			}
+		}
+		return sb.toString();
+	}
+
+	private static String formatEmOrderDetail(HoverHit hit) {
+		String base = formatEmOrderBrief(hit);
+		if (base == null) {
+			return null;
+		}
+		if (hit.sourceEntityIdMin() != null) {
+			if (hit.sourceEntityIdMax() != null && !hit.sourceEntityIdMax().equals(hit.sourceEntityIdMin())) {
+				return base + " · 源ID " + hit.sourceEntityIdMin() + "~" + hit.sourceEntityIdMax();
+			}
+			return base + " · 源ID " + hit.sourceEntityIdMin();
+		}
+		return base;
 	}
 
 	private static HudCard buildEntityCard(

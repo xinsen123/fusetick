@@ -269,12 +269,29 @@ public final class TrajectoryData {
 		}
 	}
 
+	public record ExplosionLabel(
+			Vec3d pos,
+			String text,
+			int argbColor,
+			long relTick
+	) {}
+
 	public record ExplosionPoint(
 			long tick,
 			Vec3d pos,
 			double radius,
-			int count
-	) {}
+			int count,
+			int emWave,
+			int emWaveTotal,
+			int emOrderStart,
+			int emOrderEnd,
+			Integer sourceEntityIdMin,
+			Integer sourceEntityIdMax
+	) {
+		public ExplosionPoint(long tick, Vec3d pos, double radius, int count) {
+			this(tick, pos, radius, count, 1, 1, 1, Math.max(1, count), null, null);
+		}
+	}
 
 	public record EntityTrack(
 			int entityId,
@@ -339,8 +356,43 @@ public final class TrajectoryData {
 			Vec3d impulseDvEnd,
 			String collisionAxesStart,
 			String collisionAxesEnd,
-			double explosionRadius
-	) {}
+			double explosionRadius,
+			int emWave,
+			int emWaveTotal,
+			int emOrderStart,
+			int emOrderEnd,
+			Integer sourceEntityIdMin,
+			Integer sourceEntityIdMax
+	) {
+		public PickableElement(
+				String traceKey,
+				String runId,
+				Vec3d start,
+				Vec3d end,
+				int argbColor,
+				EntityRole role,
+				Category category,
+				long baseTick,
+				long spawnTick,
+				long tickStart,
+				long tickEnd,
+				int count,
+				Vec3d originPos,
+				Vec3d velStart,
+				Vec3d velEnd,
+				Integer fuseStart,
+				Integer fuseEnd,
+				Vec3d impulseDvStart,
+				Vec3d impulseDvEnd,
+				String collisionAxesStart,
+				String collisionAxesEnd,
+				double explosionRadius
+		) {
+			this(traceKey, runId, start, end, argbColor, role, category, baseTick, spawnTick, tickStart, tickEnd,
+					count, originPos, velStart, velEnd, fuseStart, fuseEnd, impulseDvStart, impulseDvEnd,
+					collisionAxesStart, collisionAxesEnd, explosionRadius, 0, 0, 0, 0, null, null);
+		}
+	}
 
 	public record TracePickGroup(
 			String traceKey,
@@ -374,8 +426,20 @@ public final class TrajectoryData {
 			List<TraceLayerSummary> layers,
 			List<LineSegment> lines,
 			List<PointMarker> points,
-			List<TracePickGroup> pickGroups
-	) {}
+			List<TracePickGroup> pickGroups,
+			List<ExplosionLabel> explosionLabels
+	) {
+		public MultiRenderScene(
+				RenderMode mode,
+				ColorPolicy colorPolicy,
+				List<TraceLayerSummary> layers,
+				List<LineSegment> lines,
+				List<PointMarker> points,
+				List<TracePickGroup> pickGroups
+		) {
+			this(mode, colorPolicy, layers, lines, points, pickGroups, List.of());
+		}
+	}
 
 	public record HoverHit(
 			String traceKey,
@@ -398,6 +462,40 @@ public final class TrajectoryData {
 			String collisionAxes,
 			double explosionRadius,
 			double rayDistance,
-			double perpendicularError
-	) {}
+			double perpendicularError,
+			int emWave,
+			int emWaveTotal,
+			int emOrderStart,
+			int emOrderEnd,
+			Integer sourceEntityIdMin,
+			Integer sourceEntityIdMax
+	) {
+		public HoverHit(
+				String traceKey,
+				String runId,
+				int argbColor,
+				EntityRole role,
+				Category category,
+				long baseTick,
+				long spawnTick,
+				long hitTick,
+				long relSpawnTick,
+				long relHitTick,
+				int count,
+				Vec3d worldHitPos,
+				Vec3d samplePos,
+				Vec3d originPos,
+				Vec3d velocity,
+				Integer fuse,
+				Vec3d impulseDv,
+				String collisionAxes,
+				double explosionRadius,
+				double rayDistance,
+				double perpendicularError
+		) {
+			this(traceKey, runId, argbColor, role, category, baseTick, spawnTick, hitTick, relSpawnTick, relHitTick,
+					count, worldHitPos, samplePos, originPos, velocity, fuse, impulseDv, collisionAxes,
+					explosionRadius, rayDistance, perpendicularError, 0, 0, 0, 0, null, null);
+		}
+	}
 }

@@ -27,3 +27,4 @@ bridge.json
 *.iml
 .DS_Store
 Thumbs.db
+.vscode/settings.json

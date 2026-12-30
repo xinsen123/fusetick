@@ -3,6 +3,8 @@ package dev.fusetick;
 import dev.fusetick.bridge.LocalHttpBridge;
 import dev.fusetick.command.FuseTickCommand;
 import dev.fusetick.config.FuseTickConfig;
+import dev.fusetick.network.TntEditPayloads;
+import dev.fusetick.network.TntEditServerHandler;
 import dev.fusetick.sim.RegionSnapshotManager;
 import dev.fusetick.sim.SalvoPresetStore;
 import dev.fusetick.sim.SalvoSimulator;
@@ -53,6 +55,9 @@ public class FuseTickMod implements ModInitializer {
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
 				FuseTickCommand.register(dispatcher));
+
+		TntEditPayloads.registerPayloadTypes();
+		TntEditServerHandler.registerServerReceivers();
 
 		ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
 			if (!(entity instanceof PrimedTnt tnt)) return;
@@ -129,6 +134,7 @@ public class FuseTickMod implements ModInitializer {
 		if (snapshotManager != null) {
 			snapshotManager.clear();
 		}
+		TntEditServerHandler.clearCooldowns();
 	}
 
 	/** Hot-path accessor used by Mixins; null when idle. */

@@ -100,9 +100,14 @@ public final class TraceSummary {
 			gc.groupId = g.groupId;
 			gc.tick = g.tick;
 			gc.relTick = g.relTick;
+			gc.emWave = g.emWave;
+			gc.emOrderStart = g.emOrderStart;
+			gc.emOrderEnd = g.emOrderEnd;
 			gc.count = g.count;
 			gc.firstExplosionId = g.firstExplosionId;
 			gc.sampleSourceEntityId = g.sampleSourceEntityId;
+			gc.sourceEntityIdMin = g.sourceEntityIdMin;
+			gc.sourceEntityIdMax = g.sourceEntityIdMax;
 			gc.pos = g.pos != null ? g.pos.clone() : null;
 			gc.radius = g.radius;
 			copy.explosionGroups.add(gc);
@@ -121,6 +126,8 @@ public final class TraceSummary {
 			rc.explosionId = r.explosionId;
 			rc.tick = r.tick;
 			rc.relTick = r.relTick;
+			rc.emOrder = r.emOrder;
+			rc.emWave = r.emWave;
 			rc.sourceEntityId = r.sourceEntityId;
 			rc.pos = r.pos != null ? r.pos.clone() : null;
 			rc.radius = r.radius;
@@ -244,6 +251,8 @@ public final class TraceSummary {
 		public int explosionId;
 		public long tick;
 		public long relTick;
+		public int emOrder;
+		public int emWave;
 		public Integer sourceEntityId;
 		public double[] pos;
 		public double radius;
@@ -253,9 +262,14 @@ public final class TraceSummary {
 		public int groupId;
 		public long tick;
 		public long relTick;
+		public int emWave;
+		public int emOrderStart;
+		public int emOrderEnd;
 		public int count;
 		public int firstExplosionId;
 		public Integer sampleSourceEntityId;
+		public Integer sourceEntityIdMin;
+		public Integer sourceEntityIdMax;
 		public double[] pos;
 		public double radius;
 	}

@@ -2,10 +2,12 @@ package dev.fusetick.client;
 
 import dev.fusetick.FuseTickMod;
 import dev.fusetick.config.FuseTickConfig;
+import dev.fusetick.network.TntEditPayloads;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
@@ -34,6 +36,14 @@ public final class FuseTickClientMod implements ClientModInitializer {
 
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
 				FuseTickClientCommand.register(dispatcher, trajectoryRenderer));
+
+		TntEditPayloads.registerPayloadTypes();
+		ClientPlayNetworking.registerGlobalReceiver(TntEditPayloads.TntEditorOpen.TYPE, (payload, context) ->
+				context.client().execute(() -> {
+					if (context.client().gui.screen() == null) {
+						context.client().gui.setScreen(new TntEditorScreen(payload));
+					}
+				}));
 
 		LevelRenderEvents.BEFORE_GIZMOS.register(context -> {
 			TrajectoryRenderer r = trajectoryRenderer;

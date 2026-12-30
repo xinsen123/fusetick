@@ -35,11 +35,13 @@ class FuseTickConfigTest {
 		assertEquals(RenderMode.TICK, renderer1.getMode());
 		assertEquals(HudInfoMode.BRIEF, renderer1.getInfoMode());
 		assertFalse(renderer1.isAutoEnabled());
+		assertTrue(renderer1.isEmLabelsEnabled());
 		assertFalse(auto1.isEnabled());
 
 		renderer1.setMode(RenderMode.AXIS);
 		renderer1.setInfoMode(HudInfoMode.DETAIL);
 		renderer1.setAutoEnabled(true);
+		renderer1.setEmLabelsEnabled(false);
 		auto1.configure(15, 60, 900, 30);
 		auto1.setEnabled(true, 100L);
 
@@ -53,6 +55,7 @@ class FuseTickConfigTest {
 		assertEquals(RenderMode.AXIS, renderer2.getMode());
 		assertEquals(HudInfoMode.DETAIL, renderer2.getInfoMode());
 		assertTrue(renderer2.isAutoEnabled());
+		assertFalse(renderer2.isEmLabelsEnabled());
 		assertTrue(auto2.isEnabled());
 		assertEquals(AutoCaptureController.State.ARMED, auto2.getState());
 		AutoCaptureController.Config reloaded = auto2.getConfig();

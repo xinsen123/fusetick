@@ -7,7 +7,9 @@ import dev.fusetick.ui.FuseTickChat;
 import net.minecraft.ChatFormatting;
 import dev.fusetick.render.TraceFileResolver;
 import dev.fusetick.render.TrajectoryBuilder;
+import dev.fusetick.render.TrajectoryData.Category;
 import dev.fusetick.render.TrajectoryData.ColorPolicy;
+import dev.fusetick.render.TrajectoryData.ExplosionLabel;
 import dev.fusetick.render.TrajectoryData.HoverHit;
 import dev.fusetick.render.TrajectoryData.HudInfoMode;
 import dev.fusetick.render.TrajectoryData.LineSegment;
@@ -73,6 +75,7 @@ public final class TrajectoryRenderer {
 
 	private RenderMode mode = RenderMode.TICK;
 	private HudInfoMode infoMode = HudInfoMode.BRIEF;
+	private volatile boolean emLabelsEnabled = true;
 	private final Map<String, LoadedTraceEntry> loadedEntries = new LinkedHashMap<>();
 	private MultiRenderScene currentMultiScene;
 	private RenderScene legacyCompatScene;
@@ -133,6 +136,7 @@ public final class TrajectoryRenderer {
 			this.mode = saved.mode();
 			this.infoMode = saved.infoMode();
 			this.autoEnabled = saved.auto();
+			this.emLabelsEnabled = saved.emLabels();
 		}
 	}
 
@@ -171,6 +175,18 @@ public final class TrajectoryRenderer {
 
 	public boolean isAutoEnabled() {
 		return autoEnabled;
+	}
+
+	public boolean isEmLabelsEnabled() {
+		return emLabelsEnabled;
+	}
+
+	public void setEmLabelsEnabled(boolean enabled) {
+		this.emLabelsEnabled = enabled;
+		persistRenderConfig();
+		if (this.currentMultiScene != null) {
+			this.cachedPrimitives = buildGizmoPrimitives(this.currentMultiScene, this.emLabelsEnabled);
+		}
 	}
 
 	public MultiRenderScene getCurrentMultiScene() {
@@ -316,7 +332,7 @@ public final class TrajectoryRenderer {
 
 	private void persistRenderConfig() {
 		if (configStore != null) {
-			configStore.updateRenderSettings(this.mode, this.infoMode, this.autoEnabled);
+			configStore.updateRenderSettings(this.mode, this.infoMode, this.autoEnabled, this.emLabelsEnabled);
 		}
 	}
 
@@ -373,7 +389,7 @@ public final class TrajectoryRenderer {
 		return currentMultiScene.layers().isEmpty() ? null : currentMultiScene.layers().getLast();
 	}
 
-	private static DrawableGizmoPrimitives buildGizmoPrimitives(MultiRenderScene scene) {
+	private static DrawableGizmoPrimitives buildGizmoPrimitives(MultiRenderScene scene, boolean showEmLabels) {
 		DrawableGizmoPrimitives primitives = new DrawableGizmoPrimitives();
 		for (LineSegment seg : scene.lines()) {
 			primitives.addLine(
@@ -390,6 +406,15 @@ public final class TrajectoryRenderer {
 					pt.size()
 			);
 		}
+		if (showEmLabels && scene.explosionLabels() != null) {
+			for (ExplosionLabel lbl : scene.explosionLabels()) {
+				primitives.addText(
+						new Vec3(lbl.pos().x(), lbl.pos().y(), lbl.pos().z()),
+						lbl.text(),
+						TextGizmo.Style.forColorAndCentered(lbl.argbColor()).withScale(0.55f)
+				);
+			}
+		}
 		return primitives;
 	}
 
@@ -405,7 +430,7 @@ public final class TrajectoryRenderer {
 		}
 
 		MultiRenderScene scene = TrajectoryBuilder.buildMultiScene(inputs, mode);
-		DrawableGizmoPrimitives primitives = buildGizmoPrimitives(scene);
+		DrawableGizmoPrimitives primitives = buildGizmoPrimitives(scene, this.emLabelsEnabled);
 		applyBuiltScene(scene, primitives);
 	}
 
@@ -507,8 +532,9 @@ public final class TrajectoryRenderer {
 			int opaqueColor = hit.argbColor() | 0xFF000000;
 			hp.addPoint(hpPos, opaqueColor, 10.0f);
 			hp.addPoint(hpPos, 0xFFFFFFFF, 5.0f);
+			double labelYOffset = hit.category() == Category.EXPLOSION_MARKER ? 0.72 : 0.35;
 			hp.addText(
-					hpPos.add(0.0, 0.35, 0.0),
+					hpPos.add(0.0, labelYOffset, 0.0),
 					TrajectoryHudFormatter.format3dLabel(hit),
 					TextGizmo.Style.forColorAndCentered(TrajectoryHudFormatter.ensureReadableOnDark(opaqueColor))
 							.withScale(0.55f)
@@ -535,6 +561,10 @@ public final class TrajectoryRenderer {
 				&& a.category() == b.category()
 				&& a.role() == b.role()
 				&& a.count() == b.count()
+				&& a.emWave() == b.emWave()
+				&& a.emWaveTotal() == b.emWaveTotal()
+				&& a.emOrderStart() == b.emOrderStart()
+				&& a.emOrderEnd() == b.emOrderEnd()
 				&& Objects.equals(a.traceKey(), b.traceKey())
 				&& pa.distanceTo(pb) < 1e-4;
 	}
@@ -729,7 +759,8 @@ public final class TrajectoryRenderer {
 					List.of(new TraceLayerInput(key, parsed, TrajectoryBuilder.MULTI_TRACE_PALETTE[0])),
 					modeSnapshot
 			);
-			DrawableGizmoPrimitives builtPrimitives = buildGizmoPrimitives(builtScene);
+			boolean showEmSnap = this.emLabelsEnabled;
+			DrawableGizmoPrimitives builtPrimitives = buildGizmoPrimitives(builtScene, showEmSnap);
 
 			client.execute(() -> {
 				if (!autoEnabled || this.loadedEntries.size() >= 2) {
@@ -737,7 +768,7 @@ public final class TrajectoryRenderer {
 				}
 				this.loadedEntries.clear();
 				this.loadedEntries.put(key, new LoadedTraceEntry(key, parsed, norm, TrajectoryBuilder.MULTI_TRACE_PALETTE[0]));
-				if (this.mode == modeSnapshot) {
+				if (this.mode == modeSnapshot && this.emLabelsEnabled == showEmSnap) {
 					applyBuiltScene(builtScene, builtPrimitives);
 				} else {
 					rebuildPrimitives();

@@ -17,6 +17,11 @@ public final class TraceEvent {
 	public final Integer explosionId;
 	public final Integer explosionCount;
 	public final Integer sourceEntityId;
+	public final Integer sourceEntityIdMin;
+	public final Integer sourceEntityIdMax;
+	public final Integer emOrder;
+	public final Integer emOrderEnd;
+	public final Integer emWave;
 	public final double[] pos;
 	public final double[] vel;
 	public final double[] requested;
@@ -45,6 +50,11 @@ public final class TraceEvent {
 		this.explosionId = b.explosionId;
 		this.explosionCount = b.explosionCount;
 		this.sourceEntityId = b.sourceEntityId;
+		this.sourceEntityIdMin = b.sourceEntityIdMin;
+		this.sourceEntityIdMax = b.sourceEntityIdMax;
+		this.emOrder = b.emOrder;
+		this.emOrderEnd = b.emOrderEnd;
+		this.emWave = b.emWave;
 		this.pos = b.pos;
 		this.vel = b.vel;
 		this.requested = b.requested;
@@ -78,6 +88,11 @@ public final class TraceEvent {
 		private Integer explosionId;
 		private Integer explosionCount;
 		private Integer sourceEntityId;
+		private Integer sourceEntityIdMin;
+		private Integer sourceEntityIdMax;
+		private Integer emOrder;
+		private Integer emOrderEnd;
+		private Integer emWave;
 		private double[] pos;
 		private double[] vel;
 		private double[] requested;
@@ -107,6 +122,10 @@ public final class TraceEvent {
 		public Builder explosionId(int id) { this.explosionId = id; return this; }
 		public Builder explosionCount(int count) { this.explosionCount = count; return this; }
 		public Builder sourceEntityId(Integer id) { this.sourceEntityId = id; return this; }
+		public Builder sourceEntityIdRange(int min, int max) { this.sourceEntityIdMin = min; this.sourceEntityIdMax = max; return this; }
+		public Builder emOrder(int order) { this.emOrder = order; return this; }
+		public Builder emOrderRange(int start, int end) { this.emOrder = start; this.emOrderEnd = end; return this; }
+		public Builder emWave(int wave) { this.emWave = wave; return this; }
 		public Builder pos(double x, double y, double z) { this.pos = new double[]{x, y, z}; return this; }
 		public Builder vel(double vx, double vy, double vz) { this.vel = new double[]{vx, vy, vz}; return this; }
 		public Builder requested(double x, double y, double z) { this.requested = new double[]{x, y, z}; return this; }

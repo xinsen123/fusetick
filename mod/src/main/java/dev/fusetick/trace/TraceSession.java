@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -60,7 +61,15 @@ public final class TraceSession {
 	private long bufferedTick = Long.MIN_VALUE;
 	private final Map<String, FoldedGeneric> foldedEvents = new LinkedHashMap<>();
 	private final Map<String, EntityTickImpulse> pendingImpulses = new LinkedHashMap<>();
-	private final Map<String, TraceSummary.ExplosionGroup> explosionGroupMap = new LinkedHashMap<>();
+	private final List<TraceSummary.ExplosionGroup> explosionGroupsOrdered = new ArrayList<>();
+	private final Map<Integer, Integer> explosionIdToGroupId = new HashMap<>();
+
+	// Per-tick EM explosion order tracking (run-length preserves interleaved A -> B -> A order)
+	private long lastExplosionTick = Long.MIN_VALUE;
+	private int tickExplosionSeq = 0;
+	private int tickExplosionWave = 0;
+	private String lastExplosionPosKey = null;
+	private TraceSummary.ExplosionGroup lastExplosionGroup = null;
 
 	private long lastTickSeen;
 
@@ -176,26 +185,55 @@ public final class TraceSession {
 		summary.rawEvents++;
 		summary.explosionCount++;
 
-		String groupKey = tick + "|" + posKey;
-		TraceSummary.ExplosionGroup grp = explosionGroupMap.get(groupKey);
-		if (grp == null) {
+		if (tick != lastExplosionTick) {
+			lastExplosionTick = tick;
+			tickExplosionSeq = 0;
+			tickExplosionWave = 0;
+			lastExplosionPosKey = null;
+			lastExplosionGroup = null;
+		}
+		int emOrder = ++tickExplosionSeq;
+		boolean sameRun = posKey.equals(lastExplosionPosKey) && lastExplosionGroup != null;
+		TraceSummary.ExplosionGroup grp;
+		if (!sameRun) {
+			tickExplosionWave++;
 			grp = new TraceSummary.ExplosionGroup();
-			grp.groupId = explosionGroupMap.size() + 1;
+			grp.groupId = explosionGroupsOrdered.size() + 1;
 			grp.tick = tick;
+			grp.emWave = tickExplosionWave;
+			grp.emOrderStart = emOrder;
+			grp.emOrderEnd = emOrder;
 			grp.count = 1;
 			grp.firstExplosionId = expId;
 			grp.sampleSourceEntityId = sourceEntityId;
+			grp.sourceEntityIdMin = sourceEntityId;
+			grp.sourceEntityIdMax = sourceEntityId;
 			grp.pos = new double[]{x, y, z};
 			grp.radius = radius;
-			explosionGroupMap.put(groupKey, grp);
+			explosionGroupsOrdered.add(grp);
+			lastExplosionPosKey = posKey;
+			lastExplosionGroup = grp;
 		} else {
+			grp = lastExplosionGroup;
 			grp.count++;
+			grp.emOrderEnd = emOrder;
+			if (sourceEntityId != null) {
+				if (grp.sourceEntityIdMin == null || sourceEntityId < grp.sourceEntityIdMin) {
+					grp.sourceEntityIdMin = sourceEntityId;
+				}
+				if (grp.sourceEntityIdMax == null || sourceEntityId > grp.sourceEntityIdMax) {
+					grp.sourceEntityIdMax = sourceEntityId;
+				}
+			}
 		}
+		explosionIdToGroupId.put(expId, grp.groupId);
 
 		if (summary.explosions.size() < 512) {
 			TraceSummary.ExplosionRecord rec = new TraceSummary.ExplosionRecord();
 			rec.explosionId = expId;
 			rec.tick = tick;
+			rec.emOrder = emOrder;
+			rec.emWave = grp.emWave;
 			rec.sourceEntityId = sourceEntityId;
 			rec.pos = new double[]{x, y, z};
 			rec.radius = radius;
@@ -207,22 +245,28 @@ public final class TraceSession {
 			TraceEvent ev = TraceEvent.builder(seq, tick, "explosion")
 					.explosionId(expId)
 					.sourceEntityId(sourceEntityId)
+					.emOrder(emOrder)
+					.emWave(grp.emWave)
 					.pos(x, y, z)
 					.radius(radius)
 					.build();
 			emitLocked(ev);
 		} else {
-			String key = "explosion|" + posKey;
+			String key = "explosion|" + grp.emWave + "|" + posKey;
 			FoldedGeneric fg = foldedEvents.get(key);
 			if (fg == null) {
 				fg = new FoldedGeneric(tick, "explosion", sourceEntityId != null ? sourceEntityId : -1, null);
 				fg.explosionId = expId;
 				fg.sourceEntityId = sourceEntityId;
+				fg.emWave = grp.emWave;
+				fg.emOrderStart = emOrder;
+				fg.emOrderEnd = emOrder;
 				fg.pos = new double[]{x, y, z};
 				fg.radius = radius;
 				foldedEvents.put(key, fg);
 			} else {
 				fg.addEntity(sourceEntityId != null ? sourceEntityId : -1);
+				fg.emOrderEnd = emOrder;
 			}
 		}
 		return expId;
@@ -418,6 +462,8 @@ public final class TraceSession {
 		summary.rawEvents++;
 
 		String expPosKey = explosionPosKeys.getOrDefault(explosionId, "exp#" + explosionId);
+		Integer currentGroupId = explosionIdToGroupId.get(explosionId);
+		String expGroupKey = currentGroupId != null ? ("grp#" + currentGroupId) : expPosKey;
 		TraceSummary.EntitySummary es = summary.entities.get(targetEntityId);
 
 		if (mode == TraceMode.FULL) {
@@ -433,14 +479,14 @@ public final class TraceSession {
 			emitLocked(b.build());
 
 			if (es != null) {
-				updateEntityImpulseSummary(es, tick, seq, explosionId, expPosKey, dvx, dvy, dvz, velAfterX, velAfterY, velAfterZ, dist, exposure, false);
+				updateEntityImpulseSummary(es, tick, seq, explosionId, expPosKey, currentGroupId, dvx, dvy, dvz, velAfterX, velAfterY, velAfterZ, dist, exposure, false);
 			}
 		} else {
 			advanceTickBuffer(tick);
-			String entKey = targetEntityId + "|" + expPosKey;
+			String entKey = targetEntityId + "|" + expGroupKey;
 			EntityTickImpulse eti = pendingImpulses.get(entKey);
 			if (eti == null) {
-				eti = new EntityTickImpulse(tick, targetEntityId, uuid, explosionId, expPosKey,
+				eti = new EntityTickImpulse(tick, targetEntityId, uuid, explosionId, expGroupKey,
 						dvx, dvy, dvz, velAfterX, velAfterY, velAfterZ, dist, exposure);
 				pendingImpulses.put(entKey, eti);
 			} else {
@@ -453,13 +499,13 @@ public final class TraceSession {
 				eti.velAfterZ = velAfterZ;
 			}
 			if (es != null) {
-				updateEntityImpulseSummary(es, tick, seqGen.get(), explosionId, expPosKey, dvx, dvy, dvz, velAfterX, velAfterY, velAfterZ, dist, exposure, true);
+				updateEntityImpulseSummary(es, tick, seqGen.get(), explosionId, expPosKey, currentGroupId, dvx, dvy, dvz, velAfterX, velAfterY, velAfterZ, dist, exposure, true);
 			}
 		}
 	}
 
 	private void updateEntityImpulseSummary(TraceSummary.EntitySummary es, long tick, long seq,
-			int explosionId, String expPosKey,
+			int explosionId, String expPosKey, Integer currentGroupId,
 			double dvx, double dvy, double dvz,
 			double velAfterX, double velAfterY, double velAfterZ,
 			Double dist, Double exposure, boolean foldSameTick) {
@@ -472,8 +518,11 @@ public final class TraceSession {
 			for (int i = es.impulses.size() - 1; i >= 0; i--) {
 				TraceSummary.ImpulseRecord existing = es.impulses.get(i);
 				if (existing.tick != tick) break;
-				String existingPosKey = explosionPosKeys.getOrDefault(existing.explosionId, "exp#" + existing.explosionId);
-				if (existingPosKey.equals(expPosKey)) {
+				boolean sameGroup = currentGroupId != null
+						? Objects.equals(existing.explosionGroupId, currentGroupId)
+						: (existing.explosionGroupId == null
+							&& explosionPosKeys.getOrDefault(existing.explosionId, "exp#" + existing.explosionId).equals(expPosKey));
+				if (sameGroup) {
 					existing.explosionCount++;
 					existing.dv[0] += dvx;
 					existing.dv[1] += dvy;
@@ -488,8 +537,7 @@ public final class TraceSession {
 			ir.tick = tick;
 			ir.seq = seq;
 			ir.explosionId = explosionId;
-			TraceSummary.ExplosionGroup srcGrp = explosionGroupMap.get(tick + "|" + expPosKey);
-			ir.explosionGroupId = srcGrp != null ? srcGrp.groupId : null;
+			ir.explosionGroupId = currentGroupId;
 			ir.explosionCount = 1;
 			ir.dv = new double[]{dvx, dvy, dvz};
 			ir.singleDv = new double[]{dvx, dvy, dvz};
@@ -568,6 +616,19 @@ public final class TraceSession {
 			}
 			if (fg.explosionId != null) b.explosionId(fg.explosionId);
 			if (fg.sourceEntityId != null) b.sourceEntityId(fg.sourceEntityId);
+			if ("explosion".equals(fg.type)) {
+				if (fg.emWave != null) b.emWave(fg.emWave);
+				if (fg.emOrderStart != null) {
+					if (fg.emOrderEnd != null && !fg.emOrderEnd.equals(fg.emOrderStart)) {
+						b.emOrderRange(fg.emOrderStart, fg.emOrderEnd);
+					} else {
+						b.emOrder(fg.emOrderStart);
+					}
+				}
+				if (fg.count > 1 && fg.minEntityId >= 0) {
+					b.sourceEntityIdRange(fg.minEntityId, fg.maxEntityId);
+				}
+			}
 			if (fg.pos != null) b.pos(fg.pos[0], fg.pos[1], fg.pos[2]);
 			if (fg.vel != null) b.vel(fg.vel[0], fg.vel[1], fg.vel[2]);
 			if (fg.requested != null) b.requested(fg.requested[0], fg.requested[1], fg.requested[2]);
@@ -624,6 +685,7 @@ public final class TraceSession {
 		}
 		pendingImpulses.clear();
 		explosionPosKeys.clear();
+		explosionIdToGroupId.clear();
 	}
 
 	private boolean checkLimits(long tick, Integer entityId) {
@@ -631,6 +693,7 @@ public final class TraceSession {
 		if (tick > lastTickSeen) {
 			if (mode == TraceMode.FULL && activeExplosionStack.isEmpty()) {
 				explosionPosKeys.clear();
+				explosionIdToGroupId.clear();
 			}
 			lastTickSeen = tick;
 			summary.endTick = tick;
@@ -708,7 +771,7 @@ public final class TraceSession {
 		}
 		long baseTick = minExplicitSpawnTick != Long.MAX_VALUE ? minExplicitSpawnTick : minAnyEntityTick;
 		if (baseTick == Long.MAX_VALUE) {
-			for (TraceSummary.ExplosionGroup grp : explosionGroupMap.values()) {
+			for (TraceSummary.ExplosionGroup grp : explosionGroupsOrdered) {
 				if (grp.tick < baseTick) {
 					baseTick = grp.tick;
 				}
@@ -722,7 +785,7 @@ public final class TraceSession {
 		summary.explosionGroups.clear();
 		summary.explosionTicks.clear();
 		Map<Long, List<TraceSummary.ExplosionGroup>> groupsByTick = new LinkedHashMap<>();
-		for (TraceSummary.ExplosionGroup grp : explosionGroupMap.values()) {
+		for (TraceSummary.ExplosionGroup grp : explosionGroupsOrdered) {
 			grp.relTick = grp.tick - baseTick;
 			summary.explosionGroups.add(grp);
 			groupsByTick.computeIfAbsent(grp.tick, k -> new ArrayList<>()).add(grp);
@@ -734,17 +797,22 @@ public final class TraceSession {
 			ts.relTick = ts.tick - baseTick;
 			ts.groupCount = tickGroups.size();
 			int total = 0;
+			Map<String, double[]> uniquePositions = new LinkedHashMap<>();
+			for (TraceSummary.ExplosionGroup g : tickGroups) {
+				total += g.count;
+				if (g.pos != null && g.pos.length >= 3) {
+					uniquePositions.putIfAbsent(vecKey(g.pos[0], g.pos[1], g.pos[2]), g.pos);
+				}
+			}
+			List<double[]> uniquePosList = new ArrayList<>(uniquePositions.values());
 			double maxSpread = 0.0;
-			for (int i = 0; i < tickGroups.size(); i++) {
-				TraceSummary.ExplosionGroup g1 = tickGroups.get(i);
-				total += g1.count;
-				if (g1.pos == null) continue;
-				for (int j = i + 1; j < tickGroups.size(); j++) {
-					TraceSummary.ExplosionGroup g2 = tickGroups.get(j);
-					if (g2.pos == null) continue;
-					double dx = g1.pos[0] - g2.pos[0];
-					double dy = g1.pos[1] - g2.pos[1];
-					double dz = g1.pos[2] - g2.pos[2];
+			for (int i = 0; i < uniquePosList.size(); i++) {
+				double[] p1 = uniquePosList.get(i);
+				for (int j = i + 1; j < uniquePosList.size(); j++) {
+					double[] p2 = uniquePosList.get(j);
+					double dx = p1[0] - p2[0];
+					double dy = p1[1] - p2[1];
+					double dz = p1[2] - p2[2];
 					double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
 					if (d > maxSpread) {
 						maxSpread = d;
@@ -883,6 +951,7 @@ public final class TraceSession {
 					flushTickBufferLocked();
 				}
 				explosionPosKeys.clear();
+				explosionIdToGroupId.clear();
 				rebuildSummaryClustersLocked();
 			}
 			try {
@@ -931,6 +1000,9 @@ public final class TraceSession {
 		int maxEntityId;
 		Integer explosionId;
 		Integer sourceEntityId;
+		Integer emWave;
+		Integer emOrderStart;
+		Integer emOrderEnd;
 		double[] pos;
 		double[] vel;
 		double[] requested;

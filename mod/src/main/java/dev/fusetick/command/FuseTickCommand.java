@@ -1,6 +1,7 @@
 package dev.fusetick.command;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.suggestion.Suggestions;
@@ -12,6 +13,7 @@ import dev.fusetick.sim.BlockScanner;
 import dev.fusetick.sim.RegionSnapshotManager;
 import dev.fusetick.sim.SalvoPresetStore;
 import dev.fusetick.sim.SalvoSimulator;
+import dev.fusetick.tnt.TntManipulator;
 import dev.fusetick.trace.AutoCaptureController;
 import dev.fusetick.trace.TraceManager;
 import dev.fusetick.trace.TraceMode;
@@ -23,10 +25,14 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
+import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.Locale;
@@ -42,6 +48,7 @@ public final class FuseTickCommand {
 				.then(Commands.literal("trace")
 						.executes(ctx -> reportTraceStatus(ctx.getSource()))
 						.then(Commands.literal("start")
+								.requires(FuseTickCommand::isGameMaster)
 								.executes(ctx -> startTrace(ctx.getSource(), "manual", TraceMode.CLUSTERED))
 								.then(Commands.argument("name", StringArgumentType.word())
 										.executes(ctx -> startTrace(ctx.getSource(), StringArgumentType.getString(ctx, "name"), TraceMode.CLUSTERED))
@@ -51,15 +58,22 @@ public final class FuseTickCommand {
 														ctx.getSource(),
 														StringArgumentType.getString(ctx, "name"),
 														TraceMode.parseOrDefault(StringArgumentType.getString(ctx, "mode")))))))
-						.then(Commands.literal("stop").executes(ctx -> stopTrace(ctx.getSource())))
+						.then(Commands.literal("stop")
+								.requires(FuseTickCommand::isGameMaster)
+								.executes(ctx -> stopTrace(ctx.getSource())))
 						.then(Commands.literal("status").executes(ctx -> reportTraceStatus(ctx.getSource())))
 						.then(Commands.literal("auto")
 								.executes(ctx -> showAutoCaptureCard(ctx.getSource()))
-								.then(Commands.literal("on").executes(ctx -> setAutoCapture(ctx.getSource(), true)))
-								.then(Commands.literal("off").executes(ctx -> setAutoCapture(ctx.getSource(), false)))
+								.then(Commands.literal("on")
+										.requires(FuseTickCommand::isGameMaster)
+										.executes(ctx -> setAutoCapture(ctx.getSource(), true)))
+								.then(Commands.literal("off")
+										.requires(FuseTickCommand::isGameMaster)
+										.executes(ctx -> setAutoCapture(ctx.getSource(), false)))
 								.then(Commands.literal("config")
 										.executes(ctx -> showAutoCaptureConfigCard(ctx.getSource()))
 										.then(Commands.argument("maxKeep", IntegerArgumentType.integer(1, 100))
+												.requires(FuseTickCommand::isGameMaster)
 												.then(Commands.argument("waveGapGt", IntegerArgumentType.integer(1, 1200))
 														.then(Commands.argument("maxDurationGt", IntegerArgumentType.integer(20, 12000))
 																.executes(ctx -> configureAutoCapture(
@@ -77,6 +91,7 @@ public final class FuseTickCommand {
 																				IntegerArgumentType.getInteger(ctx, "quietPreGt"))))))))))
 				.then(Commands.literal("snapshot")
 						.then(Commands.literal("save")
+								.requires(FuseTickCommand::isGameMaster)
 								.then(Commands.argument("name", StringArgumentType.word())
 										.then(Commands.argument("from", BlockPosArgument.blockPos())
 												.then(Commands.argument("to", BlockPosArgument.blockPos())
@@ -104,6 +119,7 @@ public final class FuseTickCommand {
 															}
 														})))))
 						.then(Commands.literal("restore")
+								.requires(FuseTickCommand::isGameMaster)
 								.then(Commands.argument("name", StringArgumentType.word())
 										.suggests((ctx, builder) -> suggestSnapshots(builder))
 										.executes(ctx -> {
@@ -125,6 +141,7 @@ public final class FuseTickCommand {
 											}
 										})))
 						.then(Commands.literal("delete")
+								.requires(FuseTickCommand::isGameMaster)
 								.then(Commands.argument("name", StringArgumentType.word())
 										.suggests((ctx, builder) -> suggestSnapshotsWithAll(builder))
 										.executes(ctx -> {
@@ -157,6 +174,7 @@ public final class FuseTickCommand {
 						})))
 				.then(Commands.literal("salvo")
 						.then(Commands.literal("delete")
+								.requires(FuseTickCommand::isGameMaster)
 								.then(Commands.argument("name", StringArgumentType.word())
 										.suggests((ctx, builder) -> suggestSalvoPresetsWithAll(builder))
 										.executes(ctx -> {
@@ -205,6 +223,7 @@ public final class FuseTickCommand {
 							}
 						}))
 						.then(Commands.literal("run")
+								.requires(FuseTickCommand::isGameMaster)
 								.then(Commands.argument("name", StringArgumentType.word())
 										.suggests((ctx, builder) -> suggestSalvoPresets(builder))
 										.executes(ctx -> runSalvoPreset(ctx.getSource(), StringArgumentType.getString(ctx, "name"), "realtime"))
@@ -239,7 +258,84 @@ public final class FuseTickCommand {
 												return 0;
 											}
 										}))))
+				.then(Commands.literal("spawn")
+						.requires(FuseTickCommand::isGameMaster)
+						.executes(ctx -> executeSpawnTnt(
+								ctx.getSource(),
+								1,
+								ctx.getSource().getPosition(),
+								0.0, 0.0, 0.0,
+								TntManipulator.DEFAULT_FUSE))
+						.then(Commands.argument("count", IntegerArgumentType.integer(TntManipulator.MIN_COUNT, TntManipulator.MAX_COUNT))
+								.executes(ctx -> executeSpawnTnt(
+										ctx.getSource(),
+										IntegerArgumentType.getInteger(ctx, "count"),
+										ctx.getSource().getPosition(),
+										0.0, 0.0, 0.0,
+										TntManipulator.DEFAULT_FUSE))
+								.then(Commands.argument("pos", Vec3Argument.vec3(false))
+										.executes(ctx -> executeSpawnTnt(
+												ctx.getSource(),
+												IntegerArgumentType.getInteger(ctx, "count"),
+												Vec3Argument.getVec3(ctx, "pos"),
+												0.0, 0.0, 0.0,
+												TntManipulator.DEFAULT_FUSE))
+										.then(Commands.argument("vx", DoubleArgumentType.doubleArg(-TntManipulator.MAX_VELOCITY, TntManipulator.MAX_VELOCITY))
+												.then(Commands.argument("vy", DoubleArgumentType.doubleArg(-TntManipulator.MAX_VELOCITY, TntManipulator.MAX_VELOCITY))
+														.then(Commands.argument("vz", DoubleArgumentType.doubleArg(-TntManipulator.MAX_VELOCITY, TntManipulator.MAX_VELOCITY))
+																.executes(ctx -> executeSpawnTnt(
+																		ctx.getSource(),
+																		IntegerArgumentType.getInteger(ctx, "count"),
+																		Vec3Argument.getVec3(ctx, "pos"),
+																		DoubleArgumentType.getDouble(ctx, "vx"),
+																		DoubleArgumentType.getDouble(ctx, "vy"),
+																		DoubleArgumentType.getDouble(ctx, "vz"),
+																		TntManipulator.DEFAULT_FUSE))
+																.then(Commands.argument("fuse", IntegerArgumentType.integer(TntManipulator.MIN_FUSE, TntManipulator.MAX_FUSE))
+																		.executes(ctx -> executeSpawnTnt(
+																				ctx.getSource(),
+																				IntegerArgumentType.getInteger(ctx, "count"),
+																				Vec3Argument.getVec3(ctx, "pos"),
+																				DoubleArgumentType.getDouble(ctx, "vx"),
+																				DoubleArgumentType.getDouble(ctx, "vy"),
+																				DoubleArgumentType.getDouble(ctx, "vz"),
+																				IntegerArgumentType.getInteger(ctx, "fuse"))))))))))
 		);
+	}
+
+	private static boolean isGameMaster(CommandSourceStack source) {
+		return source != null && source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+	}
+
+	private static int executeSpawnTnt(
+			CommandSourceStack source,
+			int count,
+			Vec3 pos,
+			double vx, double vy, double vz,
+			int fuse
+	) {
+		try {
+			List<PrimedTnt> spawned = TntManipulator.spawnTnts(
+					source.getLevel(),
+					count,
+					pos.x, pos.y, pos.z,
+					vx, vy, vz,
+					fuse
+			);
+			source.sendSuccess(() -> FuseTickChat.prefix()
+					.append(Component.literal("Spawned ").withStyle(ChatFormatting.GREEN))
+					.append(Component.literal("TNT ×" + spawned.size()).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+					.append(Component.literal("  "))
+					.append(FuseTickChat.kv("pos", String.format(Locale.ROOT, "(%.3f, %.3f, %.3f)", pos.x, pos.y, pos.z), ChatFormatting.WHITE))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("vel", String.format(Locale.ROOT, "(%.3f, %.3f, %.3f)", vx, vy, vz), ChatFormatting.YELLOW))
+					.append(FuseTickChat.sep())
+					.append(FuseTickChat.kv("fuse", String.valueOf(fuse), ChatFormatting.GOLD)), false);
+			return spawned.size();
+		} catch (Exception e) {
+			source.sendFailure(FuseTickChat.error(e.getMessage()));
+			return 0;
+		}
 	}
 
 	private static int reportOverview(CommandSourceStack source) {

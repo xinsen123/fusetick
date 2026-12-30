@@ -226,16 +226,17 @@ class TraceSessionTest {
 		assertEquals(5, summary.clusters.get(0).count);
 		assertEquals(5, summary.clusters.get(1).count);
 		assertEquals(2, summary.clusters.get(2).count);
-		assertEquals(2, summary.clusters.get(2).impulses.size(), "Interleaved impulses from 2 origins must merge into 2 records");
-		assertEquals(5, summary.clusters.get(2).impulses.get(0).explosionCount);
-		assertEquals(5, summary.clusters.get(2).impulses.get(1).explosionCount);
-		assertEquals(1, summary.clusters.get(2).impulses.get(0).explosionGroupId);
-		assertEquals(2, summary.clusters.get(2).impulses.get(1).explosionGroupId);
-		assertEquals(2, summary.explosionGroups.size());
-		assertEquals(1, summary.explosionGroups.get(0).groupId);
-		assertEquals(2, summary.explosionGroups.get(1).groupId);
+		assertEquals(10, summary.clusters.get(2).impulses.size(), "Interleaved impulses must preserve per-wave explosionGroupId attribution");
+		for (int idx = 0; idx < 10; idx++) {
+			assertEquals(1, summary.clusters.get(2).impulses.get(idx).explosionCount);
+			assertEquals(idx + 1, summary.clusters.get(2).impulses.get(idx).explosionGroupId);
+		}
+		assertEquals(10, summary.explosionGroups.size(), "Run-length EM order preserves all 10 interleaved explosion waves");
+		assertEquals(1, summary.explosionGroups.get(0).emWave);
+		assertEquals(2, summary.explosionGroups.get(1).emWave);
+		assertEquals(10, summary.explosionGroups.get(9).emWave);
 		assertEquals(1, summary.explosionTicks.size());
-		assertEquals(2, summary.explosionTicks.get(0).groupCount);
+		assertEquals(10, summary.explosionTicks.get(0).groupCount);
 		assertEquals(10, summary.explosionTicks.get(0).totalCount);
 		assertEquals(Math.hypot(2.0, 2.0), summary.explosionTicks.get(0).maxChainSpread, 1e-6);
 		// Unexploded warheads should report chunk coordinates [floorDiv(0,16), floorDiv(-18,16)] = [0, -2]

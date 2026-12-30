@@ -213,7 +213,13 @@ public final class TrajectoryPicker {
 				collisionAxes,
 				bestElem.explosionRadius(),
 				bestRayT,
-				bestPerpErr
+				bestPerpErr,
+				bestElem.emWave(),
+				bestElem.emWaveTotal(),
+				bestElem.emOrderStart(),
+				bestElem.emOrderEnd(),
+				bestElem.sourceEntityIdMin(),
+				bestElem.sourceEntityIdMax()
 		);
 	}
 
@@ -225,6 +231,9 @@ public final class TrajectoryPicker {
 			return "";
 		}
 		if (hit.category() == Category.EXPLOSION_MARKER) {
+			if (hit.emWave() > 0 && hit.emWaveTotal() > 1) {
+				return "爆炸 ×" + hit.count() + " · GT " + hit.relHitTick() + " · EM #" + hit.emWave() + "/" + hit.emWaveTotal();
+			}
 			return "爆炸 ×" + hit.count() + " · GT " + hit.relHitTick();
 		}
 		String roleLabel = "TNT";

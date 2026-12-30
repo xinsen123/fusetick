@@ -2,7 +2,7 @@
 
 面向 **Minecraft 26.3（Fabric）** 红石炮与 TNT 实体物理的轨迹黑匣子、3D 弹道可视化与 AI 协同调试工具。
 
-- **普通红石炮玩家（无需 AI）**：只装单个 `.jar` 即可使用——支持成品炮无感自动抓拍、3D 弹道叠加对比、准星悬停双精度 HUD 读数、炮膛快照无损防炸膛，以及 Carpet 风格可点击状态卡片与配置持久化。
+- **普通红石炮玩家（无需 AI）**：只装单个 `.jar` 即可使用——支持成品炮无感自动抓拍、3D 弹道叠加对比与同刻爆炸 EM 顺序浮标、准星悬停双精度 HUD 读数、`/fusetick spawn` 精确召唤与创造模式空手右键 TNT 实体编辑弹窗、炮膛快照无损防炸膛，以及 Carpet 风格可点击状态卡片与配置持久化。
 - **AI 协同调试（可选）**：内置本地 `127.0.0.1` HTTP Bridge 与独立 TypeScript MCP Server，可接入 Antigravity、Claude Code、Cursor、Codex 等任意 MCP 客户端。
 
 ---
@@ -41,6 +41,11 @@
    /fusetick snapshot restore cannon
    ```
    - 完整记录方块状态与容器 NBT（含发射器内 TNT 弹药），炸膛后一键无损复原并清理残留 TNT。
+6. **精确召唤与创造模式右键编辑 TNT**：
+   - 使用 `/fusetick spawn [count] [x y z] [vx vy vz] [fuse]`（需 OP 权限）可一次生成 1~1000 颗无随机偏移的精确参数 TNT（支持最高 `±500 b/gt` 高速弹头）。
+   - 在**创造模式空手右键**准星指向的任意点燃 TNT，会直接弹出轻量化编辑窗口，实时查看与修改双精度坐标、速度（含一键清零）、引信，并支持一键作用于同位堆叠 TNT、克隆最多 128 颗同参 TNT 或直接删除（推荐配合 `/tick freeze` 精调炮口参数）。
+7. **同刻爆炸 EM 顺序浮标**：
+   - 当同一 GT 内出现多波次/交错爆炸（如 `A → B → A`）时，爆心上方会自动显示 3D EM 波次浮标（如 `#1,#3`、`#2`），准星悬停 HUD 也会同步展示波次序与源实体 ID 范围；可通过 `/ftrender em [on|off]` 随时开关并持久化。
 
 ### 3. 交互式状态卡片与常用命令速查
 
@@ -58,6 +63,7 @@
 | `/ftrender auto [on\|off]` | 无参查看状态卡；开启后自动追踪并刷新最新录制的轨迹 |
 | `/ftrender mode [tick\|axis]` | 无参查看状态卡；切换逐刻直线（`tick`）或轴向碰撞分解（`axis`）视图 |
 | `/ftrender info [brief\|detail]` | 无参查看状态卡；切换准星悬停 HUD 信息详略 |
+| `/ftrender em [on\|off]` | 无参查看状态卡；开关 3D 爆心上方的同刻爆炸 EM 顺序浮标 |
 
 #### 服务端录制、快照与齐射命令（`/fusetick`）
 
@@ -72,6 +78,7 @@
 | `/fusetick snapshot restore\|delete\|list [name\|all]` | 无损还原、删除或列出已保存快照 |
 | `/fusetick salvo run <name> [realtime\|sprint]` | 复现已保存的多波次 TNT 齐射预设（另有 `list` / `delete`） |
 | `/fusetick scan <from> <to>` | 统计选区内非空气与空气方块数量 |
+| `/fusetick spawn [count] [x y z] [vx vy vz] [fuse]` | 精确召唤无随机初速的 TNT（需 OP 权限，支持 1~1000 颗、速度 `±500 b/gt`） |
 
 ### 4. 本地数据与配置文件位置
 

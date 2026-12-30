@@ -91,6 +91,14 @@ public final class FuseTickClientCommand {
 										ctx.getSource(),
 										renderer,
 										StringArgumentType.getString(ctx, "state")))))
+				.then(ClientCommands.literal("em")
+						.executes(ctx -> showEmCard(ctx.getSource(), renderer))
+						.then(ClientCommands.argument("state", StringArgumentType.word())
+								.suggests((ctx, builder) -> suggestOnOff(builder))
+								.executes(ctx -> executeEm(
+										ctx.getSource(),
+										renderer,
+										StringArgumentType.getString(ctx, "state")))))
 				.then(ClientCommands.literal("status")
 						.executes(ctx -> executeStatus(ctx.getSource(), renderer)));
 	}
@@ -190,6 +198,25 @@ public final class FuseTickClientCommand {
 						new OptionChoice("detail", "/ftrender info detail", "切换到详细模式", current == HudInfoMode.DETAIL)
 				),
 				Component.literal(detailHint).withStyle(ChatFormatting.DARK_GRAY)
+		));
+		return 1;
+	}
+
+	private static int showEmCard(FabricClientCommandSource source, TrajectoryRenderer renderer) {
+		boolean enabled = renderer.isEmLabelsEnabled();
+		boolean isDefault = enabled == FuseTickConfig.DEFAULT_RENDER.emLabels();
+		source.sendFeedback(FuseTickChat.optionCard(
+				"render.em",
+				"同刻存在 ≥2 批不同位置爆炸时，在爆心上方浮标 #1 #2 … EM 结算顺序",
+				List.of("render", "em"),
+				enabled ? "on" : "off",
+				enabled ? ChatFormatting.GREEN : ChatFormatting.RED,
+				isDefault,
+				List.of(
+						new OptionChoice("on", "/ftrender em on", "开启爆心 EM 顺序浮标", enabled),
+						new OptionChoice("off", "/ftrender em off", "关闭爆心 EM 顺序浮标", !enabled)
+				),
+				Component.literal("单点齐爆自动隐藏浮标；准星悬停 HUD 始终展示完整 EM 颗序").withStyle(ChatFormatting.DARK_GRAY)
 		));
 		return 1;
 	}
@@ -372,9 +399,36 @@ public final class FuseTickClientCommand {
 		return 0;
 	}
 
+	private static int executeEm(
+			FabricClientCommandSource source,
+			TrajectoryRenderer renderer,
+			String rawState
+	) {
+		String s = rawState == null ? "" : rawState.trim().toLowerCase(Locale.ROOT);
+		if ("on".equals(s) || "true".equals(s)) {
+			renderer.setEmLabelsEnabled(true);
+			source.sendFeedback(FuseTickChat.renderPrefix()
+					.append(Component.literal("render.em ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("→ ").withStyle(ChatFormatting.DARK_GRAY))
+					.append(FuseTickChat.stateValue("on", true)));
+			return 1;
+		}
+		if ("off".equals(s) || "false".equals(s)) {
+			renderer.setEmLabelsEnabled(false);
+			source.sendFeedback(FuseTickChat.renderPrefix()
+					.append(Component.literal("render.em ").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+					.append(Component.literal("→ ").withStyle(ChatFormatting.DARK_GRAY))
+					.append(FuseTickChat.stateValue("off", false)));
+			return 1;
+		}
+		source.sendError(FuseTickChat.renderError("Invalid em state '" + rawState + "' (expected 'on' or 'off')."));
+		return 0;
+	}
+
 	private static int executeStatus(FabricClientCommandSource source, TrajectoryRenderer renderer) {
 		MultiRenderScene scene = renderer.getCurrentMultiScene();
 		boolean auto = renderer.isAutoEnabled();
+		boolean em = renderer.isEmLabelsEnabled();
 		RenderMode mode = renderer.getMode();
 		HudInfoMode info = renderer.getInfoMode();
 
@@ -390,7 +444,10 @@ public final class FuseTickClientCommand {
 				.append(FuseTickChat.runButton("info=" + info.cliName(), "/ftrender info", "点击查看或切换 HUD 详略", ChatFormatting.AQUA))
 				.append(FuseTickChat.sep())
 				.append(FuseTickChat.runButton("auto=" + (auto ? "on" : "off"), "/ftrender auto", "点击查看或切换自动刷新",
-						auto ? ChatFormatting.GREEN : ChatFormatting.RED));
+						auto ? ChatFormatting.GREEN : ChatFormatting.RED))
+				.append(FuseTickChat.sep())
+				.append(FuseTickChat.runButton("em=" + (em ? "on" : "off"), "/ftrender em", "点击查看或切换爆心 EM 顺序浮标",
+						em ? ChatFormatting.GREEN : ChatFormatting.RED));
 
 		if (scene == null || scene.layers().isEmpty()) {
 			panel.append(Component.literal("\n"))
